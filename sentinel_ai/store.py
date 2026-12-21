@@ -20,6 +20,7 @@ class PostgresSession:
     """Keep the application's fixed SQL statements portable across DB-API drivers."""
     def __init__(self, connection):
         self.connection=connection
+        self.audit_heads = {}
 
     def execute(self, statement, params=()):
         import psycopg
@@ -29,16 +30,24 @@ class PostgresSession:
             raise sqlite3.IntegrityError("Already exists") from exc
 
 
+if POSTGRES_URL:
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    pool = ConnectionPool(
+        POSTGRES_URL, min_size=0, max_size=5, timeout=10, max_idle=120,
+        kwargs=dict(connect_timeout=8, prepare_threshold=None, row_factory=dict_row,
+                    sslmode="disable" if MODE == "testing" else "require"),
+        open=True,
+    )
+
+
 @contextmanager
 def db():
     require(len(KEY) >= 32, 503)
     if POSTGRES_URL:
-        import psycopg
-        from psycopg.rows import dict_row
-        with psycopg.connect(POSTGRES_URL,connect_timeout=8,prepare_threshold=None,
-                sslmode="disable" if MODE=="testing" else "require",row_factory=dict_row) as conn:
-            conn.execute("SET LOCAL search_path TO sentinal")
-            conn.execute("SET LOCAL statement_timeout TO '12s'")
+        with pool.connection() as conn:
+            conn.execute("SET LOCAL search_path TO sentinal; SET LOCAL statement_timeout TO '12s'")
             yield PostgresSession(conn)
         return
     c = sqlite3.connect(DB, timeout=10)
@@ -100,12 +109,19 @@ def sign(org, prior, data):
 
 def save(c, org, table, obj):
     data = json.dumps(obj, sort_keys=True)
-    if isinstance(c, PostgresSession) and table=="audit_events":
-        c.execute("select id from organizations where id=? for update",(org,))
-    prev = c.execute(
-        f"select signature from {table} where org=? order by id desc limit 1", (org,)
-    ).fetchone()
-    mac = sign(org, prev["signature"] if prev else "", data)
+    chained = isinstance(c, PostgresSession) and table == "audit_events"
+    if chained and org in c.audit_heads:
+        prior = c.audit_heads[org]
+    else:
+        if chained:
+            c.execute("select id from organizations where id=? for update", (org,))
+        prev = c.execute(
+            f"select signature from {table} where org=? order by id desc limit 1", (org,)
+        ).fetchone()
+        prior = prev["signature"] if prev else ""
+    mac = sign(org, prior, data)
+    if chained:
+        c.audit_heads[org] = mac
     return c.execute(
         f"insert into {table}(org,data,stamp,signature) values(?,?,?,?) returning id",
         (org, data, time.time(), mac),

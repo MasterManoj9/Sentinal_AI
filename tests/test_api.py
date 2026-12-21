@@ -240,6 +240,8 @@ def test_workspace_and_document_limits():
     result = c.post("/inspect", files={"file": ("example.txt", body)})
     assert result.status_code == 200
     assert len(result.json()) >= 2
+    assert c.get("/audit/verify").json()["verified"]
+    assert c.get("/audit/recent").json()["count"] == len(result.json())
     assert "demo@example.org" not in result.json()[-1]["protected"]
     for data, code in [(b"", 422), (b"a\0b", 422), (b"x"*5000001, 413)]:
         assert c.post("/inspect", files={"file": ("example.txt", data)}).status_code == code

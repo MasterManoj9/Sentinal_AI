@@ -355,6 +355,11 @@ class QueryRequest(BaseModel):
 
 
 def process(q, u):
+    return process_many([q], u)[0]
+
+
+def process_many(queries, u):
+    """Use one policy snapshot and commit all sections of an inspection together."""
     require(u["role"] != "auditor")
     org = u["org"]
     with db() as c:
@@ -370,49 +375,51 @@ def process(q, u):
             for x in rows(c, org, "decision_history")
             if x["client_id"] == u["id"] and x["state"] == "SENSITIVE"
         ][:5]
-    require(not q.restore or u["role"] in ROLES[:2])
-    result = Prime(hindsight_enabled=False).process(
-        q.query,
-        u["id"],
-        q.requested_model,
-        execute=q.execute,
-        role=u["role"],
-        restore=q.restore,
-        rules=policy.get("rules", []),
-        history=history if MODE == "production" else [],
-    )
-    event = {
-        k: result[k]
-        for k in (
-            "audit_id",
-            "decision",
-            "risk",
-            "latency_ms",
-            "categories",
-            "status",
-            "state",
-            "reason",
-            "entity_count",
-            "redacted",
+    results = []
+    events = []
+    for q in queries:
+        require(not q.restore or u["role"] in ROLES[:2])
+        result = Prime(hindsight_enabled=False).process(
+            q.query,
+            u["id"],
+            q.requested_model,
+            execute=q.execute,
+            role=u["role"],
+            restore=q.restore,
+            rules=policy.get("rules", []),
+            history=history if MODE == "production" else [],
         )
-    }
-    event.update(client_id=u["id"], timestamp=time.time(), version=policy.get("id", 0))
-    with db() as c:
-        save(c, org, "audit_events", event)
-        c.execute(
-            "delete from decision_history where org=? and stamp<?",
-            (org, time.time() - 86400 * policy.get("days", 7)),
-        )
-        if q.execute and policy.get("days", 7):
-            save(c, org, "decision_history", event)
-        if result["decision"] in ("BLOCK", "REVIEW"):
-            save(
-                c,
-                org,
-                "incidents" if result["decision"] == "BLOCK" else "review_requests",
-                dict(event, resolution="PENDING"),
+        event = {
+            k: result[k]
+            for k in (
+                "audit_id",
+                "decision",
+                "risk",
+                "latency_ms",
+                "categories",
+                "status",
+                "state",
+                "reason",
+                "entity_count",
+                "redacted",
             )
-    return result
+        }
+        event.update(client_id=u["id"], timestamp=time.time(), version=policy.get("id", 0))
+        results.append(result)
+        events.append(event)
+    with db() as c:
+        for q, result, event in zip(queries, results, events):
+            save(c, org, "audit_events", event)
+            if q.execute and policy.get("days", 7):
+                save(c, org, "decision_history", event)
+            if result["decision"] in ("BLOCK", "REVIEW"):
+                save(
+                    c,
+                    org,
+                    "incidents" if result["decision"] == "BLOCK" else "review_requests",
+                    dict(event, resolution="PENDING"),
+                )
+    return results
 
 
 @app.post("/query")
@@ -534,7 +541,9 @@ def inspect_document(file: UploadFile=File(), u=user):
         raise HTTPException(422,"Unable to read the file. Check the format, encoding or password protection.") from None
     finally:
         file.file.close()
-    return [dict(process(QueryRequest(query=text,execute=False),u),page=i) for i,text in parts]
+    queries = [QueryRequest(query=text, execute=False) for _, text in parts]
+    results = process_many(queries, u)
+    return [dict(result, page=i) for (i, _), result in zip(parts, results)]
 
 
 from typing import Literal
