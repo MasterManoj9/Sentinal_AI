@@ -230,3 +230,16 @@ def test_google_identity(monkeypatch):
                 c.get("/me", headers={"Authorization": "Bearer " + t}).json()["id"]
             )
         assert check.call_args.args[2] == "unit-test" and ids[0] == ids[1]
+
+
+def test_workspace_and_document_limits():
+    c = account()
+    assert TestClient(app).get("/workspace/status").status_code == 401
+    assert c.get("/workspace/status").json()["database"] in {"PostgreSQL", "SQLite"}
+    body = ("Example sentence. " * 1050 + "Email demo@example.org").encode()
+    result = c.post("/inspect", files={"file": ("example.txt", body)})
+    assert result.status_code == 200
+    assert len(result.json()) >= 2
+    assert "demo@example.org" not in result.json()[-1]["protected"]
+    for data, code in [(b"", 422), (b"a\0b", 422), (b"x"*5000001, 413)]:
+        assert c.post("/inspect", files={"file": ("example.txt", data)}).status_code == code

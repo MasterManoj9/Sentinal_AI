@@ -118,6 +118,21 @@
 <button id="switchAuth">Create an account</button>
 <p id="storageNotice" hidden>Demo storage is temporary. Accounts and history can reset when the service restarts. Use a unique demo password.</p>
 <p role="alert" id="loginError"></p></dialog></div>
-<div id="workspace" hidden><div id="shade" hidden></div><aside id="sidebar"><button id="dismiss" aria-label="Close navigation">×</button><h2><svg width="32" height="36" viewBox="0 0 32 36"><path d="M16 2L30 8V18Q29 26 16 34Q3 26 2 18V8Z M9 16L14 21L23 11" fill="none" stroke="#22d3ee" stroke-width="3"/></svg> Sentinal AI</h2><small>WORKSPACE</small><input id=search placeholder="Find a screen…" aria-label=Search><nav></nav></aside>
-<main><header><button id=menu aria-label="Toggle menu" aria-controls="sidebar">☰</button><span id=identity>Private workspace</span><span id=mode>Connecting…</span><button id=exit hidden>Sign out</button></header><button id="backPrime">← Sentinal AI dashboard</button><article><small>PRIME &nbsp; / &nbsp; DATA GOVERNANCE</small><h1 id=title>Use AI without exposing what matters.</h1><section id=view></section><p id=notice role=status></p></article></main></div>
+<div id="workspace" hidden>
+<div id="shade" hidden></div>
+<button id="menu" aria-label="Toggle navigation" aria-controls="sidebar" title="Toggle navigation">
+<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+<aside id="sidebar">
+<button id="dismiss" aria-label="Close navigation">×</button>
+<h2>Sentinal AI</h2>
+<nav aria-label="Workspace"></nav>
+</aside>
+<main>
+<header><div class="breadcrumb">Workspace <span aria-hidden="true">/</span> <b id="current"></b></div>
+<button id="exit" hidden>Sign out</button></header>
+<article>
+<h1 id="title"></h1><p id="summary"></p>
+<p id="notice" role="status"></p>
+<section id="view"></section></article>
+</main></div>
 <script src="/assets/app.js"></script><script src="/assets/prime.js"></script></body></html>

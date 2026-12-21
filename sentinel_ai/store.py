@@ -7,6 +7,7 @@ DB = os.getenv("SENTINEL_DB", "sentinel.sqlite3")
 KEY = os.getenv("AUDIT_KEY", "")
 if MODE in ("testing",) and not KEY:
     KEY = secrets.token_hex(32)
+POSTGRES_URL = os.getenv("SUPABASE_DB_URL","") if MODE!="testing" else os.getenv("TEST_POSTGRES_URL","")
 ROLES = ("owner", "admin", "analyst", "employee", "auditor")
 
 
@@ -15,9 +16,31 @@ def require(condition, status=403):
         raise HTTPException(status, "Request denied")
 
 
+class PostgresSession:
+    """Keep the application's fixed SQL statements portable across DB-API drivers."""
+    def __init__(self, connection):
+        self.connection=connection
+
+    def execute(self, statement, params=()):
+        import psycopg
+        try:
+            return self.connection.execute(statement.replace("?", "%s"),params)
+        except psycopg.errors.UniqueViolation as exc:
+            raise sqlite3.IntegrityError("Already exists") from exc
+
+
 @contextmanager
 def db():
     require(len(KEY) >= 32, 503)
+    if POSTGRES_URL:
+        import psycopg
+        from psycopg.rows import dict_row
+        with psycopg.connect(POSTGRES_URL,connect_timeout=8,prepare_threshold=None,
+                sslmode="disable" if MODE=="testing" else "require",row_factory=dict_row) as conn:
+            conn.execute("SET LOCAL search_path TO sentinal")
+            conn.execute("SET LOCAL statement_timeout TO '12s'")
+            yield PostgresSession(conn)
+        return
     c = sqlite3.connect(DB, timeout=10)
     c.row_factory = sqlite3.Row
     try:
@@ -77,14 +100,16 @@ def sign(org, prior, data):
 
 def save(c, org, table, obj):
     data = json.dumps(obj, sort_keys=True)
+    if isinstance(c, PostgresSession) and table=="audit_events":
+        c.execute("select id from organizations where id=? for update",(org,))
     prev = c.execute(
         f"select signature from {table} where org=? order by id desc limit 1", (org,)
     ).fetchone()
-    mac = sign(org, prev[0] if prev else "", data)
+    mac = sign(org, prev["signature"] if prev else "", data)
     return c.execute(
-        f"insert into {table}(org,data,stamp,signature) values(?,?,?,?)",
+        f"insert into {table}(org,data,stamp,signature) values(?,?,?,?) returning id",
         (org, data, time.time(), mac),
-    ).lastrowid
+    ).fetchone()["id"]
 
 
 def rows(c, org, table):

@@ -6,9 +6,9 @@
 
 Sentinal AI checks prompts before an AI provider receives them. Its gateway, **PRIME**, looks for personal details, health information, Indian identifiers and credentials. It decides whether to allow, mask, block, keep local or hold a request for human review.
 
-Built for the KAINOS student innovation challenge, the demo shows what leaves the gateway. Try a fictional prompt and compare the original text, highlighted findings and JSON captured by the mock provider.
+Built for the KAINOS student innovation challenge, the demo shows what leaves the gateway. Try a fictional prompt and compare the original text, highlighted findings and protected text captured by the mock provider.
 
-> Use synthetic examples only. The server receives the text you submit. Detection can miss sensitive content. The hosted demo uses temporary storage, so accounts, policies and history can disappear on restart or redeploy. Choose a unique demo password.
+> Use synthetic examples only. The server receives the text you submit. Detection can miss sensitive content. The hosted demo stores accounts and activity in Supabase PostgreSQL across Render restarts. Choose a unique demo password.
 
 ## Try it in a minute
 
@@ -60,10 +60,19 @@ The guest provider is an in-process HTTP mock. Set `MOCK_INFERENCE=yes` to use t
 
 - **Overview, Live Request Monitor and Audit Explorer** show recorded activity, entity counts and integrity checks. HMAC-linked audit records can reveal edits. Independent checkpoints are needed to detect removal of recent records.
 - **Secure AI Playground** shows detected spans, decisions, protected prompts and processing outcomes.
-- **Document Inspector** checks extracted text. Use trusted synthetic files. Images require Tesseract. Protected downloads contain extracted text only.
+- **Document Inspector** checks extracted text. Use trusted synthetic files. Upload PDF, DOCX, TXT, CSV, PNG or JPEG files up to 5 MB and 100,000 extracted characters. PDFs support up to 20 pages including up to five pages requiring OCR. Docker includes English Tesseract. Check the extracted text for omissions, especially in tables or mixed scans. Protected downloads contain extracted text only.
 - **Policy Studio and Incident Center** support simulations, published rule versions, review decisions and incident timelines. Approval does not automatically resubmit a prompt.
 - **Evaluation Lab** compares three rule-based approaches on synthetic examples. Model Management and Integrations show configuration status.
 - **Users and Roles** and **Settings** cover membership, permissions and recovery codes.
+
+## Where data lives
+
+The Render backend connects to Supabase PostgreSQL using a private login. The browser talks to FastAPI. The application checks organization membership and permissions on workspace requests. Database access policies reserve the private `sentinal` schema for the backend and database administrators.
+
+- The database holds workspace memberships, password hashes, linked Google identity digests, sessions and recovery code digests.
+- Policy versions, incident timelines, review requests and signed audit records persist. Audit records include categories, decisions, time and a member reference. They omit the original prompt and document contents.
+- Decision history defaults to seven days. Policy Studio can change this window. It does not expire audit or incident records.
+- Guest previews create no workspace history. The local launcher uses a separate SQLite file. See [database setup](docs/RENDER.md).
 
 ## Run locally
 
@@ -124,4 +133,4 @@ python benchmark.py
 
 The benchmark generates 1,200 synthetic prompts split evenly between development and evaluation. It measures detection, policy outcomes, latency and complete labeled strings in mock payloads. Narrow templates limit generalization. See the [methodology and results](docs/BENCHMARK.md), [extension guide](browser-extension/README.md) and [demo walkthrough](docs/kainos/DEMO_SCRIPT.md).
 
-The implementation uses FastAPI, SQLite, vanilla JavaScript and optional provider adapters. The Python package retains its original name, `sentinel_ai`. This is a demonstration project with no regulatory certification.
+The implementation uses FastAPI, PostgreSQL or SQLite, vanilla JavaScript and optional provider adapters. The Python package retains its original name, `sentinel_ai`. This is a demonstration project with no regulatory certification.

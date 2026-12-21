@@ -17,7 +17,6 @@ function workspace(open){
  $('workTheme').media=open?'all':'not all'
  window.scrollTo(0,0)
 }
-$('backPrime').onclick=()=>workspace(false)
 let creating=false
 let googleStarted=false
 function setupGoogle(){
@@ -57,7 +56,8 @@ function enter(i,signup=false){
 }
 async function openWorkspace(i){
  workspace(true)
- await openPage(i??(profile.role==='auditor'?7:1))
+ configureNavigation()
+ await openPage(canView(i)?i:(profile.role==='auditor'?0:1))
 }
 $('access').onclick=()=>enter()
 $('join').onclick=()=>enter(undefined,true)
@@ -68,13 +68,12 @@ async function authenticate(action,data){
  const result=await api('auth/'+action,data)
  token=result.token
  profile=await api('me')
- $('identity').textContent=profile.name+' • '+profile.role+' / '+profile.org.slice(0,6)
  $('exit').hidden=false
  $('access').textContent='Workspace →'
- $('visitor').textContent=profile.name
+ $('visitor').textContent='Signed in'
  $('join').hidden=true
  $('guestHint').textContent='Workspace request · Decisions are recorded'
- $('gateMode').textContent=$('mode').textContent
+ $('gateMode').textContent='Workspace protection'
  $('toolsHint').textContent='Choose a tool to open your workspace.'
  $('queryInput').maxLength=10000
  $('chatMessages').replaceChildren()
@@ -124,7 +123,7 @@ $('submitBtn').onclick=async()=>{
    $('decisionBadge').className='badge '+r.decision
    $('decisionBadge').textContent=r.decision
    $('latencyMetric').textContent=r.latency_ms+' ms'
-   $('terminalOutput').textContent=[r.reason,r.protected&&'Protected text\n'+r.protected,r.payload&&'Captured mock request\n'+JSON.stringify(r.payload),r.status+' • '+r.response,r.audit_id?'Audit ID  '+r.audit_id:'Guest preview · No audit record created'].filter(Boolean).join('\n\n')
+   $('terminalOutput').textContent=[r.reason,r.protected&&'Protected text\n'+r.protected,r.payload&&'Captured mock request\n'+r.payload.prompt,r.status+' • '+r.response,r.audit_id?'Audit ID  '+r.audit_id:'Guest preview · No audit record created'].filter(Boolean).join('\n\n')
   }catch(e){
    $('decisionBadge').textContent='ERROR'
    $('latencyMetric').textContent=''
@@ -154,7 +153,6 @@ $('chatInput').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('sendMessage')
 $('queryInput').onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))$('submitBtn').click()}
 api('health').then(x=>{
  health=x
- $('mode').textContent=x.mode+' • '+(x.mock_inference?'mock inference':'restricted')
  $('liveStatus').textContent=x.status==='ok'?'SYSTEM ONLINE':'UNAVAILABLE'
  $('gateMode').textContent='Local detection • Mock inference'
  $('storageNotice').hidden=!x.temporary_storage
@@ -165,7 +163,6 @@ api('health').then(x=>{
 }).catch(()=>{
  $('liveStatus').textContent='OFFLINE'
  $('liveStatus').parentElement.classList.add('off')
- $('mode').textContent='Offline'
 })
 
 const descriptions=[

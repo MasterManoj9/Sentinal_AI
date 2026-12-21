@@ -16,6 +16,7 @@ from sentinel_ai.prime import Prime
 from sentinel_ai.scenarios import run_all_scenarios
 from sentinel_ai.store import (
     KEY,
+    POSTGRES_URL,
     db,
     rows,
     save,
@@ -74,7 +75,7 @@ async def guard(request: Request, call_next):
         if request.method == "POST":
             if rate_limited(request):
                 return JSONResponse({"detail": "Try again in a minute"}, 429)
-            limit = 2000000 if request.url.path == "/inspect" else 65536
+            limit = 5100000 if request.url.path == "/inspect" else 65536
             if (
                 "content-length" not in request.headers
                 or "transfer-encoding" in request.headers
@@ -106,7 +107,7 @@ def health():
         agent="PRIME",
         project="Sentinal AI",
         google_client_id=os.getenv("GOOGLE_CLIENT_ID", ""),
-        temporary_storage=os.getenv("TEMPORARY_STORAGE") == "yes",
+        temporary_storage=not POSTGRES_URL and os.getenv("TEMPORARY_STORAGE") == "yes",
         version="2.0",
         guest_demo=True,
         mock_inference=MODE in ("demo", "testing", "development")
@@ -179,7 +180,7 @@ def google_login(body: GoogleCredential):
             "select member from google_accounts where subject=?", (identity,)
         ).fetchone()
         if existing:
-            return issue_session(c, existing[0])
+            return issue_session(c, existing["member"])
         require(health()["signup"])
         org = secrets.token_hex(16)
         c.execute("insert into organizations values(?)", (org,))
@@ -234,6 +235,15 @@ def session(authorization: str = Header("")):
 user = Depends(session)
 
 
+@app.get("/workspace/status")
+def workspace_status(u=user):
+    import shutil
+    return dict(database="PostgreSQL" if POSTGRES_URL else "SQLite",temporary=health()["temporary_storage"],
+        google=bool(os.getenv("GOOGLE_CLIENT_ID")),ocr=bool(shutil.which("tesseract")),
+        mock=health()["mock_inference"],cascade=health()["cascadeflow"],models=Prime(hindsight_enabled=False).config.approved_models)
+
+
+
 @app.get("/evaluation")
 def evaluation(u=user):
     return FileResponse(root / "sentinel_ai" / "results.json")
@@ -244,7 +254,7 @@ def recovery_code(u=user):
     code = secrets.token_urlsafe(32)
     with db() as c:
         c.execute(
-            "insert or replace into recovery values(?,?)", (u["id"], digest(code))
+            "insert into recovery values(?,?) on conflict(member) do update set code=excluded.code", (u["id"], digest(code))
         )
     return {"one_time_code": code}
 
@@ -261,7 +271,7 @@ def reset(r: Reset):
             (r.name, digest(r.code)),
         ).fetchone()
         require(member, 401)
-        uid = member[0]
+        uid = member["member"]
         c.execute(
             "update organization_members set password=? where id=?",
             (password(r.password, uid), uid),
@@ -507,23 +517,24 @@ def audit(view: str = "recent", client_id: str = "", limit: int = 100, u=user):
         return dict(entries=entries, count=len(entries))
 
 
-from fastapi import File
+from fastapi import File, UploadFile
 
 
 @app.post("/inspect")
-def inspect_document(file: bytes = File(), u=user):
-    from .documents import extract
-
+def inspect_document(file: UploadFile=File(), u=user):
+    from .documents import extract,sections,DocumentError,MAX_BYTES
+    require(u["role"]!="auditor")
+    if file.size and file.size>MAX_BYTES:raise HTTPException(413,"Choose a file of 5 MB or less.")
     try:
-        pages = extract(file)
+        pages=extract(file.file.read(MAX_BYTES+1))
+        parts=[(i,part) for i,page in enumerate(pages,1) for part in sections(page)]
+    except DocumentError as exc:
+        raise HTTPException(422,str(exc)) from None
     except Exception:
-        raise HTTPException(
-            422, "Unsupported, oversized, unreadable or scanned document"
-        )
-    return [
-        dict(process(QueryRequest(query=text, execute=False), u), page=i + 1)
-        for i, text in enumerate(pages)
-    ]
+        raise HTTPException(422,"Unable to read the file. Check the format, encoding or password protection.") from None
+    finally:
+        file.file.close()
+    return [dict(process(QueryRequest(query=text,execute=False),u),page=i) for i,text in parts]
 
 
 from typing import Literal
@@ -632,7 +643,7 @@ def resolve(
             f"select data from {table} where id=? and org=?", (i, u["org"])
         ).fetchone()
         require(row, 404)
-        data = json.loads(row[0])
+        data = json.loads(row["data"])
         if table == "review_requests":
             require(
                 data["resolution"] == "PENDING"

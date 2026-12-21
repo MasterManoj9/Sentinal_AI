@@ -14,7 +14,7 @@ if __name__ == "__main__":
             f.write(secrets.token_hex(32))
         key.chmod(0o600)
     os.environ.update(
-        LOCAL_NER="rules", SENTINEL_MODE="demo",
+        SUPABASE_DB_URL="", LOCAL_NER="rules", SENTINEL_MODE="demo",
         SENTINEL_DB=str(folder / "demo.sqlite3"),
         AUDIT_KEY=key.read_text(),
         GROQ_API_KEY="",

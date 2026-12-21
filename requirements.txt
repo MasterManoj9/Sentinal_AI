@@ -16,3 +16,5 @@ pypdf>=6.0
 python-docx>=1.1
 Pillow>=11
 google-auth[requests]>=2.41,<3
+psycopg[binary]>=3.2,<4
+pypdfium2>=5.0,<6
