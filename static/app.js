@@ -39,7 +39,8 @@ function playground(){
 async function openPage(i){
  if(!token)throw Error('Sign in first.')
  view.replaceChildren();$('title').textContent=pages[i];Array.from(nav.children).forEach((n,j)=>n.classList.toggle('active',j===i))
- if(innerWidth<=850)document.body.classList.remove('fold')
+ if(compact.matches)setMenu(false)
+ window.scrollTo(0,0)
  if(i===1)return playground()
  if(i===0){
  const d=await api('audit/stats')
@@ -89,7 +90,23 @@ async function openPage(i){
  if(i===11){const c=card('Recovery');button(c,'Generate replacement recovery code',async()=>{const r=await api('recovery-code',{});show(c,r.one_time_code)})}
  if([5,10,11].includes(i)){show(card('Server configuration • read only'),health);el(card('Workspace'),'p','One organization per account. Local Ollama uses loopback. CascadeFlow requires explicit server activation. Provider connectivity unverified. Manual extension available in browser-extension/.')}
 }
-$('menu').onclick=()=>document.body.classList.toggle('fold')
+const compact=matchMedia('(max-width: 1024px)')
+function setMenu(open){
+ const drawer=compact.matches && open
+ document.body.classList.toggle('fold',compact.matches?open:!open)
+ $('menu').setAttribute('aria-expanded',String(open))
+ $('shade').hidden=!drawer
+ document.querySelector('main').inert=drawer
+ if(drawer)$('dismiss').focus()
+ else if($('sidebar').contains(document.activeElement) && !open)$('menu').focus()
+}
+$('menu').onclick=()=>setMenu($('menu').getAttribute('aria-expanded')!=='true')
+$('dismiss').onclick=$('shade').onclick=()=>setMenu(false)
+document.addEventListener('keydown',event=>{
+ if(event.key==='Escape'&&!$('shade').hidden)setMenu(false)
+})
+compact.addEventListener('change',()=>setMenu(!compact.matches))
+setMenu(!compact.matches)
 $('exit').onclick=async()=>{try{await api('logout',{})}finally{location.reload()}}
 pages.forEach((p,i)=>button(nav,p,()=>openPage(i)))
 $('search').oninput=e=>Array.from(nav.children).forEach(n=>n.hidden=!n.textContent.toLowerCase().includes(e.target.value.toLowerCase()))

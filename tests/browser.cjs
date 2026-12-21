@@ -1,6 +1,7 @@
-const {chromium}=require('playwright-core')
+const assert=require('node:assert/strict')
+const {chromium,webkit}=require('playwright-core')
 ;(async()=>{
-const browser=await chromium.launch({channel:'chrome',headless:true})
+const browser=process.env.TEST_BROWSER==='webkit' ? await webkit.launch() : await chromium.launch({channel:'chrome',headless:true})
 try{
 const p=await browser.newPage({viewport:{width:1918,height:990}})
 p.setDefaultTimeout(5000)
@@ -8,12 +9,13 @@ await p.goto('http://127.0.0.1:8765')
 await p.setViewportSize({width:1918,height:990})
 await p.getByText('SYSTEM ONLINE').waitFor()
 await p.evaluate(()=>document.fonts.ready); await p.waitForTimeout(400); await p.screenshot({path:'.venv/prime.png'})
-for(const width of [1440,1024,768,390]){
+await p.locator('#closeChat').click()
+for(const width of [1440,1024,768,390,320]){
  await p.setViewportSize({width,height:850})
  if(await p.evaluate(()=>document.body.scrollWidth>innerWidth))throw Error('overflow')
 }
 await p.setViewportSize({width:1280,height:900})
-await p.locator('#closeChat').click()
+await p.locator('#chatWindow').waitFor({state:'hidden'})
 await p.locator('#queryInput').fill('Email demo@example.org')
 await p.locator('#submitBtn').click()
 await p.locator('#decisionBadge').getByText('REDACT').or(p.locator('#decisionBadge.REDACT')).first().waitFor()
@@ -51,6 +53,52 @@ for (const button of await p.locator('nav button').all()){
  if(err)throw Error(err)
  console.log(await p.locator('#title').textContent())
 }
+const mobile=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:390,height:844}})
+mobile.setDefaultTimeout(6000)
+await mobile.goto('http://127.0.0.1:8765')
+await mobile.locator('#access').tap()
+await mobile.fill('#username',name)
+await mobile.fill('#password',password)
+await mobile.locator('#submitAuth').tap()
+await mobile.getByText('Process →').waitFor()
+for(const [width,height] of [[320,568],[390,844],[844,390],[768,1024],[1024,768],[1180,820]]){
+ await mobile.setViewportSize({width,height})
+ const drawer=width<=1024
+ const menu=mobile.locator('#menu')
+ const sidebar=mobile.locator('#sidebar')
+ if(drawer){
+  await menu.tap()
+  await mobile.locator('#dismiss').tap()
+  await sidebar.waitFor({state:'hidden'})
+ }
+ for(const entry of await mobile.locator('nav button').all()){
+  if(drawer)await menu.tap()
+  await entry.tap()
+  await mobile.waitForFunction(()=>document.querySelector('#notice').textContent!=='Working…')
+  assert.equal(await mobile.locator('#notice').textContent(),'')
+  if(drawer)await sidebar.waitFor({state:'hidden'})
+  assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth),width,await entry.textContent())
+ }
+ console.log('Touch workspace OK',width,height)
+}
+await mobile.locator('#exit').tap()
+await mobile.locator('#join').waitFor()
+for(const [width,height] of [[320,568],[390,844],[844,390],[768,1024],[1024,768]]){
+ await mobile.setViewportSize({width,height})
+ await mobile.locator('#join').tap()
+ assert.ok(await mobile.locator('#login').evaluate(n=>n.scrollWidth<=n.clientWidth))
+ await mobile.locator('#closeLogin').tap()
+ await mobile.locator('#chatBtn').tap()
+ await mobile.locator('#chatInput').fill('Hello')
+ await mobile.locator('#sendMessage').tap()
+ await mobile.locator('#closeChat').tap()
+ await mobile.fill('#queryInput','test '.repeat(100)+'demo@example.org')
+ await mobile.locator('#submitBtn').tap()
+ await mobile.locator('#resultArea.active').waitFor()
+ assert.equal(await mobile.locator('#decisionBadge').textContent(),'REDACT')
+ assert.ok(await mobile.locator('#landing').evaluate(n=>n.scrollWidth<=n.clientWidth))
+}
+await mobile.close()
 await p.goto('file:///'+require('path').resolve('browser-extension/popup.html').replaceAll('\\','/'))
 await p.fill('#promptBox','demo@example.org')
 await p.click('#local')

@@ -5,9 +5,12 @@ function showChat(open){
  $('chatBtn').setAttribute('aria-expanded',String(open))
 }
 showChat(innerWidth>=1890)
+matchMedia('(min-width:1890px)').addEventListener('change',()=>showChat(false))
+document.addEventListener('keydown',e=>{if(e.key==='Escape')showChat(false)})
 $('chatBtn').onclick=()=>showChat(!chat.classList.contains('open'))
 $('closeChat').onclick=()=>showChat(false)
 function workspace(open){
+ showChat(false)
  $('landing').hidden=open
  $('workspace').hidden=!open
  $('primeTheme').media=open?'not all':'all'
@@ -29,7 +32,7 @@ function setupGoogle(){
    catch(e){$('loginError').textContent=e.message}
   }})
   $('google').replaceChildren()
-  google.accounts.id.renderButton($('google'),{theme:'filled_black',size:'large',text:'signin_with',shape:'pill',width:Math.min(340,login.clientWidth-60)})
+  google.accounts.id.renderButton($('google'),{theme:'filled_black',size:'large',text:'signin_with',shape:'pill',width:Math.min(340,$('authForm').clientWidth)})
  }
  script.onerror=()=>{$('google').textContent='Google sign-in could not load.'}
  document.head.append(script)

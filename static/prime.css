@@ -493,8 +493,6 @@ dialog button:not(.primary){background:#1c2231;padding:10px}
 .status-indicator.off{color:#fbbf24}.off .pulse{background:currentColor}
 .container>*{min-width:0}
 @media(max-width:1100px){.container{gap:2rem}.glass-panel{padding:1.6rem}}
-@media(max-width:968px){.container{max-width:660px;padding:5rem 1.35rem 7rem}.intro-section h1{font-size:3.5rem}.intro-section p{font-size:1rem}.glass-panel{grid-row:2}.chat-widget-btn{bottom:16px;right:16px}.chat-window{bottom:90px;right:16px}}
-@media(max-width:600px){.feature-grid{gap:10px}.feature-card{padding:14px}.feature-title{font-size:15px}.feature-desc{font-size:13px}.dashboard-header{flex-wrap:wrap;gap:10px;margin-bottom:18px}.glass-panel{padding:20px}.intro-section h1{font-size:46px}.intro-section{display:contents}.container{gap:18px}.intro-section p,.intro-section h1{margin:0}.glass-panel{grid-row:3}.feature-grid{grid-row:4}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
 .topbar{position:absolute;top:22px;right:3%;display:flex;align-items:center;gap:22px;font-size:14px}
@@ -519,7 +517,6 @@ dialog button:not(.primary){background:#1c2231;padding:10px}
 #lab{margin-top:20px}
 .score{display:grid;grid-template-columns:175px 1fr 125px;gap:1rem;align-items:center;margin:20px 0}
 .score progress{width:100%;accent-color:#837cff}
-@media(max-width:600px){#tools{padding:38px 20px 100px}.score{grid-template-columns:1fr}.prompt-head label{font-size:12px}#example{width:130px}}
 
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 #tools{scroll-margin-top:16px}
@@ -541,5 +538,78 @@ dialog button:not(.primary){background:#1c2231;padding:10px}
 #google button:disabled{margin:0;cursor:default;opacity:.6;transform:none;box-shadow:none}
 #google p{font-size:12px}
 #toolList:not(.unlocked) .tool small:after{content:'';float:right;width:16px;height:16px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239ba8c6' stroke-width='1.8'%3E%3Crect x='4' y='10' width='16' height='12' rx='3'/%3E%3Cpath d='M7 10V7a5 5 0 0 1 10 0v3'/%3E%3C/svg%3E") center/contain no-repeat}
-@media(max-width:650px){.topbar{gap:10px;right:16px;top:16px}.container{padding-top:94px}.intro-section h1{font-size:26px}.intro-section h1 span{font-size:clamp(44px,15vw,77px)}.topbar #access,#join{font-size:13px;padding:9px 12px}#visitor{font-size:11px;max-width:74px}.topbar a{font-size:12px}}
-@media(max-width:370px){#visitor{display:none}}
+
+/* Keep the interactive gate above the feature grid in stacked layouts. */
+.topbar { z-index: 3; }
+#visitor { max-width: min(180px,22vw); }
+#landing .topbar a { display: inline-flex; align-items:center; min-height:44px; }
+#chatBtn { bottom:max(24px,env(safe-area-inset-bottom)); }
+#chatWindow { background:rgba(13,17,29,.97); }
+#closeChat,#closeLogin,.chat-send-btn { width:44px; height:44px; padding:0; flex-shrink:0; }
+.chat-messages { min-height:0; overscroll-behavior:contain; }
+.chat-input,#authForm input { font-size:16px; }
+dialog { max-height:calc(100dvh - 24px); overflow-y:auto; overscroll-behavior:contain; }
+body:has(dialog[open]) { overflow:hidden; }
+#google { min-width:0; grid-template-columns:minmax(0,1fr); }
+#google iframe { max-width:100%; }
+#landing :where(button,input,select,textarea,a) { touch-action:manipulation; }
+@media (pointer:coarse) {
+  #access,#join,#example,#switchAuth { min-height:44px; }
+  #example { font-size:16px; width:165px; }
+}
+@media(max-width:1280px) {
+  .container { padding-block:100px 54px; min-height:100svh; }
+  .topbar { left:max(24px,env(safe-area-inset-left)); right:max(24px,env(safe-area-inset-right)); top:max(16px,env(safe-area-inset-top)); }
+  #visitor { margin-right:auto; }
+  #chatBtn { position:static; width:44px; height:44px; font-size:19px; box-shadow:none; }
+  #chatWindow { right:20px; bottom:max(16px,env(safe-area-inset-bottom)); height:min(460px,calc(100dvh - 32px)); }
+  .dashboard-header { flex-wrap:wrap; gap:10px; margin-bottom:20px; }
+}
+@media(max-width:968px) {
+  .container { max-width:760px; padding:calc(88px + env(safe-area-inset-top)) 28px 44px; gap:24px; min-height:0; }
+  .intro-section { display:contents; }
+  .intro-section h1,.intro-section p { margin:0; }
+  .intro-section h1 { font-size:28px; }
+  .intro-section h1 span { font-size:clamp(52px,10vw,78px); }
+  .intro-section p { font-size:16px; line-height:1.6; }
+  .glass-panel { grid-row:3; }
+  .feature-grid { grid-row:4; gap:16px; }
+  #tools { max-width:760px; padding:36px 28px 60px; }
+  .topbar { gap:16px; }
+}
+@media(max-width:600px) {
+  .topbar { left:16px; right:16px; gap:10px; justify-content:space-between; }
+  #visitor { display:none; }
+  .topbar #access,#join { padding:9px 12px; font-size:14px; min-height:44px; }
+  .topbar a { font-size:13px; margin-right:auto; }
+  .container { padding:calc(84px + env(safe-area-inset-top)) 18px 32px; gap:17px; }
+  .intro-section h1 { font-size:25px; }
+  .intro-section h1 span { font-size:15vw; }
+  .intro-section p { font-size:15px; line-height:1.55; }
+  .glass-panel { padding:19px; border-radius:18px; }
+  .dashboard-header { margin-bottom:14px; padding-bottom:13px; }
+  .feature-grid { gap:10px; }
+  .feature-card { padding:15px; min-width:0; }
+  .feature-title { font-size:16px; }
+  .feature-desc { font-size:14px; }
+  #tools { padding:32px 18px 60px; }
+  .input-group { margin-bottom:14px; }
+  .prompt-head { flex-wrap:wrap; gap:6px; }
+  .prompt-head label { font-size:12px; }
+  #queryInput { padding:12px; min-height:105px; }
+  #chatWindow { right:16px; }
+  .chat-header { padding:6px 14px; }
+  .chat-messages { padding:14px; }
+  #login { padding:20px; }
+}
+@media(max-width:370px) {
+  .topbar { gap:6px; left:10px; right:10px; }
+  .topbar #access,#join { padding-inline:9px; font-size:13px; }
+  .feature-grid { grid-template-columns:1fr; }
+  .glass-panel { padding:15px; }
+  #example { width:100%; }
+}
+@media(max-height:490px) {
+  #chatWindow { height:calc(100dvh - 22px); bottom:10px; }
+  .chat-header,.chat-input-area,.chat-messages { padding:6px 12px; }
+}

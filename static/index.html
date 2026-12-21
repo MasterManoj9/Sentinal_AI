@@ -1,6 +1,8 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Sentinal AI • PRIME</title><link id="primeTheme" rel="stylesheet" href="/assets/prime.css">
+<!doctype html><html lang="en"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 36'%3E%3Cpath d='M16 2L30 8V18Q29 26 16 34Q3 26 2 18V8Z M9 16L14 21L23 11' fill='%23111b2c' stroke='%236b8aff' stroke-width='3'/%3E%3C/svg%3E"><title>Sentinal AI • PRIME</title><link id="primeTheme" rel="stylesheet" href="/assets/prime.css">
 <link id="workTheme" rel="stylesheet" href="/assets/app.css" media="not all">
-<body><div id="landing"><div class="topbar"><span id="visitor">Guest mode</span><a href="#tools">Explore tools ↓</a><button id="access">Sign in</button><button id="join">Sign up</button></div>
+<body><div id="landing"><div class="topbar"><button class="chat-widget-btn" id="chatBtn" aria-label="Toggle PRIME" aria-controls="chatWindow">
+        💬
+    </button><span id="visitor">Guest mode</span><a href="#tools">Explore tools ↓</a><button id="access">Sign in</button><button id="join">Sign up</button></div>
 
     <!-- Ambient Background -->
     <div class="orb orb-1"></div>
@@ -63,7 +65,7 @@
                 <div id="btnLoader" class="loader"></div>
             </button>
 
-            <p id="guestHint">Guest demo · Synthetic text only · No account needed</p>
+            <p id="guestHint">Guest mode · Use synthetic text only</p>
             <!-- Results -->
             <div id="resultArea" class="result-area">
                 <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -86,9 +88,7 @@
 <div id="lab" hidden></div>
 </section>
 <!-- Support Agent Widget -->
-    <button class="chat-widget-btn" id="chatBtn" aria-label="Toggle PRIME" aria-controls="chatWindow">
-        💬
-    </button>
+
     <div class="chat-window" id="chatWindow">
         <div class="chat-header">
             <div class="dot"></div>
@@ -118,6 +118,6 @@
 <button id="switchAuth">Create an account</button>
 <p id="storageNotice" hidden>Demo storage is temporary. Accounts and history can reset when the service restarts. Use a unique demo password.</p>
 <p role="alert" id="loginError"></p></dialog></div>
-<div id="workspace" hidden><aside><h2><svg width="32" height="36" viewBox="0 0 32 36"><path d="M16 2L30 8V18Q29 26 16 34Q3 26 2 18V8Z M9 16L14 21L23 11" fill="none" stroke="#22d3ee" stroke-width="3"/></svg> Sentinal AI</h2><small>WORKSPACE</small><input id=search placeholder="Find a screen…" aria-label=Search><nav></nav></aside>
-<main><header><button id=menu aria-label="Toggle menu">☰</button><span id=identity>Private workspace</span><span id=mode>Connecting…</span><button id=exit hidden>Sign out</button></header><button id="backPrime">← Sentinal AI dashboard</button><article><small>PRIME &nbsp; / &nbsp; DATA GOVERNANCE</small><h1 id=title>Use AI without exposing what matters.</h1><section id=view></section><p id=notice role=status></p></article></main></div>
+<div id="workspace" hidden><div id="shade" hidden></div><aside id="sidebar"><button id="dismiss" aria-label="Close navigation">×</button><h2><svg width="32" height="36" viewBox="0 0 32 36"><path d="M16 2L30 8V18Q29 26 16 34Q3 26 2 18V8Z M9 16L14 21L23 11" fill="none" stroke="#22d3ee" stroke-width="3"/></svg> Sentinal AI</h2><small>WORKSPACE</small><input id=search placeholder="Find a screen…" aria-label=Search><nav></nav></aside>
+<main><header><button id=menu aria-label="Toggle menu" aria-controls="sidebar">☰</button><span id=identity>Private workspace</span><span id=mode>Connecting…</span><button id=exit hidden>Sign out</button></header><button id="backPrime">← Sentinal AI dashboard</button><article><small>PRIME &nbsp; / &nbsp; DATA GOVERNANCE</small><h1 id=title>Use AI without exposing what matters.</h1><section id=view></section><p id=notice role=status></p></article></main></div>
 <script src="/assets/app.js"></script><script src="/assets/prime.js"></script></body></html>
