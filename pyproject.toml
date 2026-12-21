@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentinel-ai"
-version = "1.0.0"
+version = "2.0.0"
 description = "Compliance infrastructure for AI agents. Powered by Prime, the compliance gate agent."
 readme = "README.md"
 license = {text = "MIT"}
@@ -31,6 +31,7 @@ dependencies = [
     "httpx>=0.28.0",
     "regex>=2024.11.0",
     "groq>=0.25.0",
+    "python-multipart>=0.0.20", "pypdf>=6", "python-docx>=1.1", "Pillow>=11",
 ]
 
 [project.optional-dependencies]
@@ -39,15 +40,15 @@ dev = [
     "httpx>=0.28.0",
 ]
 memory = [
-    "hindsight-sdk>=0.1.0",
+    "hindsight-client==0.8.3",
 ]
 routing = [
-    "cascadeflow>=0.1.0",
+    "cascadeflow==1.2.0",
 ]
 
 [project.urls]
-Homepage = "https://github.com/sentinel-ai/sentinel-ai"
-Documentation = "https://github.com/sentinel-ai/sentinel-ai#readme"
+Homepage = "https://github.com/MasterManoj9/Sentinal_AI"
+Documentation = "https://github.com/MasterManoj9/Sentinal_AI#readme"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

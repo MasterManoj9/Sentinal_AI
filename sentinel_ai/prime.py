@@ -2,18 +2,16 @@
 # Prime — the compliance gate agent inside Sentinel AI.
 # Orchestrates the full compliance pipeline: detect PHI, recall memory,
 # evaluate policy, route to approved models, redact as needed, and log
-# every decision to the immutable audit trail.
+# return sanitized event metadata to the API.
 
-import hashlib
 import logging
 import time
 from typing import Any, Dict, List, Optional
 
-from sentinel_ai.audit import log_event
 from sentinel_ai.config import SentinelConfig
 from sentinel_ai.detector import detect_phi
 from sentinel_ai.gate import evaluate
-from sentinel_ai.memory import recall_rules, reflect, store_decision
+from sentinel_ai.memory import recall_rules, reflect
 from sentinel_ai.router import route
 
 logger = logging.getLogger("sentinel_ai.prime")
@@ -24,8 +22,7 @@ class Prime:
 
     Prime intercepts AI queries, detects regulated data (HIPAA PHI by default),
     and routes them only to approved models while blocking non-compliant ones.
-    Every decision is logged in an immutable audit trail and remembered across
-    sessions via Hindsight.
+    Persistence is owned by the authenticated API layer.
     """
 
     def __init__(
@@ -62,150 +59,149 @@ class Prime:
 
     def process(
         self,
-        query: str,
-        client_id: str,
-        requested_model: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Run the full compliance pipeline on a query.
+        query,
+        client_id,
+        requested_model=None,
+        *,
+        execute=True,
+        history=None,
+        rules=(),
+        role="",
+        restore=False,
+    ):
+        from sentinel_ai.redact import redact_text
+        from sentinel_ai.detector import detect_phi as verify
 
-        Pipeline steps:
-          1. Detect PHI/PII in the query text
-          2. Recall past decisions from Hindsight memory
-          3. Evaluate the query against the compliance policy
-          4. Route to an approved model (or block)
-          5. Redact PHI if needed
-          6. Log everything to the audit trail
-          7. Store the decision in Hindsight for future recall
-
-        Args:
-            query: The AI query text to evaluate.
-            client_id: Identifier for the requesting client.
-            requested_model: Model explicitly requested by the client (if any).
-
-        Returns:
-            Dict with keys: decision, response, model_used, cost,
-            latency_ms, audit_id, phi_detected, entity_count.
-        """
-        start_time = time.time()
-        query_hash = hashlib.sha256(query.encode("utf-8")).hexdigest()
-
-        logger.info(f"Processing query from client '{client_id}' (hash: {query_hash[:12]}...)")
-
-        # ── Step 1: Log query received ──
-        log_event("QUERY_RECEIVED", {
-            "client_id": client_id,
-            "query_hash": query_hash,
-            "query_length": len(query),
-            "requested_model": requested_model or "none",
-        })
-
-        # ── Step 2: Detect PHI ──
+        start = time.monotonic()
+        state = "ERROR"
+        action = "BLOCK"
+        safe = ""
+        outcome = {}
+        reason = "Mandatory checks unavailable"
+        mapping = {}
+        types = []
+        spans = []
         try:
-            detection = detect_phi(query, use_llm=True)
-        except Exception as e:
-            logger.error(f"PHI detection failed: {e}. Blocking query for safety.")
-            detection = {
-                "entities": [],
-                "confidence": 0.0,
-                "method": "error",
-                "phi_detected": False,
-                "entity_count": 0,
-                "query_hash": query_hash,
-            }
-
-        logger.info(
-            f"Detection complete: {detection['entity_count']} entities found, "
-            f"confidence={detection['confidence']}, method={detection['method']}"
-        )
-
-        # ── Step 3: Recall memory ──
-        memory_recall: List[Dict[str, Any]] = []
-        if self.hindsight_enabled:
-            try:
-                memory_recall = recall_rules(client_id)
-                logger.info(f"Recalled {len(memory_recall)} past decisions for client '{client_id}'.")
-            except Exception as e:
-                logger.warning(f"Memory recall failed: {e}. Proceeding without recall.")
-
-        # ── Step 4: Evaluate compliance ──
-        try:
+            d = detect_phi(query, use_llm=False)
+            state = d["state"]
+            es = d["entities"]
+            if (
+                state != ("SENSITIVE" if es else "CLEAN")
+                or d["entity_count"] != len(es)
+                or d["phi_detected"] != bool(es)
+            ):
+                raise ValueError()
+            types = sorted(set(e["type"] for e in es))
+            spans = [[e["start"], e["end"]] for e in es]
             decision = evaluate(
-                detection_result=detection,
-                policy=self.policy,
-                client_id=client_id,
-                hindsight_recall=memory_recall,
-                requested_model=requested_model,
+                d, self.policy, client_id, history or [], requested_model
             )
-        except Exception as e:
-            logger.error(f"Gate evaluation failed: {e}. Blocking for safety.")
-            decision = {
-                "decision": "BLOCK",
-                "model_tier": "none",
-                "reason": f"Gate evaluation error: {str(e)}. Blocked for safety.",
-            }
-
-        logger.info(f"Gate decision: {decision['decision']} — {decision.get('reason', '')[:80]}")
-
-        # ── Step 5: Route query ──
-        try:
-            outcome = route(query, decision, self.policy)
-        except Exception as e:
-            logger.error(f"Routing failed: {e}")
-            outcome = {
-                "response": f"[Sentinel AI] Routing error: {str(e)}",
-                "model_used": "none",
-                "cost": 0.0,
-                "latency_ms": 0.0,
-                "escalated": False,
-            }
-
-        total_latency = round((time.time() - start_time) * 1000, 2)
-
-        # ── Step 6: Log the decision ──
-        audit_id = log_event("DECISION_MADE", {
-            "client_id": client_id,
-            "query_hash": query_hash,
-            "decision": decision.get("decision", ""),
-            "reason": decision.get("reason", ""),
-            "model_used": outcome.get("model_used", "none"),
-            "cost": outcome.get("cost", 0.0),
-            "latency_ms": total_latency,
-            "entity_count": detection.get("entity_count", 0),
-            "redacted": outcome.get("redacted", False),
-            "escalated": outcome.get("escalated", False),
-            "detection_method": detection.get("method", ""),
-            "detection_confidence": detection.get("confidence", 0.0),
-        })
-
-        # ── Step 7: Store in Hindsight ──
-        if self.hindsight_enabled:
+            action = decision["decision"]
+            reason = (
+                decision["reason"]
+                if not requested_model or requested_model in self.config.approved_models
+                else "Requested model is not approved"
+            )
+            if action != "BLOCK":
+                for key, value in [("internal", "LOCAL_ONLY"), ("ambiguous", "REVIEW")]:
+                    if key in types:
+                        action = value
+                        reason = "Restricted category " + key
+                for rule in rules:
+                    if (
+                        rule["entity"] in types
+                        and rule["role"] in ("*", role)
+                        and ["REDACT", "LOCAL_ONLY", "REVIEW", "BLOCK"].index(
+                            rule["decision"]
+                        )
+                        >= ["REDACT", "LOCAL_ONLY", "REVIEW", "BLOCK"].index(action)
+                    ):
+                        action = rule["decision"]
+                        reason = "Organization rule for " + rule["entity"]
+                        break
+                if action in ("ALLOW", "REDACT", "LOCAL_ONLY"):
+                    if any(
+                        query[e["start"] : e["end"]].find(e["value"]) < 0 for e in es
+                    ):
+                        raise ValueError()
+                    if len(es) > 256:
+                        raise ValueError()
+                    safe = redact_text(query, es, mapping=mapping)
+                    if any(token in query for token in mapping.values()):
+                        raise ValueError()
+                    if verify(safe, False)["state"] != "CLEAN" or any(
+                        e["value"].casefold() in safe.casefold() for e in es
+                    ):
+                        raise ValueError()
+        except Exception as exc:
+            action = "BLOCK"
+            safe = ""
+            state = (
+                "TIMEOUT"
+                if isinstance(exc, TimeoutError)
+                else state
+                if state in ("UNCERTAIN", "INCOMPLETE", "TIMEOUT")
+                else "ERROR"
+            )
+            reason = "Mandatory checks failed"
+        status = "withheld" if action in ("BLOCK", "REVIEW") else "preview"
+        if safe and execute:
+            local = action == "LOCAL_ONLY" or requested_model == "ollama/llama3.1"
             try:
-                store_decision(client_id, query_hash, decision, outcome)
-            except Exception as e:
-                logger.warning(f"Failed to store decision in memory: {e}")
+                models = (
+                    [requested_model]
+                    if requested_model
+                    else self.config.approved_models
+                )
+                if local:
+                    if "ollama/llama3.1" not in self.config.approved_models:
+                        raise ValueError()
+                    models = ["ollama/llama3.1"]
+                outcome = route(
+                    safe,
+                    dict(decision="REDACT" if es else "ALLOW", protected=safe),
+                    dict(self.policy, local=local, approved_models=models),
+                )
+                status = outcome.get("status", "processed")
+                response = outcome["response"]
+                if verify(response, False)["state"] != "CLEAN":
+                    raise ValueError()
+                if restore and time.monotonic() - start < 60:
+                    for value, token in mapping.items():
+                        response = response.replace(token, value)
+                    outcome["response"] = response
+            except Exception:
+                outcome = {}
+                status = "unavailable"
+        mapping.clear()
+        import uuid
 
-        # ── Build response ──
-        result = {
-            "decision": decision.get("decision", "BLOCK"),
-            "reason": decision.get("reason", ""),
-            "response": outcome.get("response", ""),
-            "model_used": outcome.get("model_used", "none"),
-            "cost": outcome.get("cost", 0.0),
-            "latency_ms": total_latency,
-            "audit_id": audit_id,
-            "phi_detected": detection.get("phi_detected", False),
-            "entity_count": detection.get("entity_count", 0),
-            "detection_method": detection.get("method", ""),
-            "redacted": outcome.get("redacted", False),
-            "escalated": outcome.get("escalated", False),
-        }
-
-        logger.info(
-            f"Query processed: decision={result['decision']}, "
-            f"model={result['model_used']}, latency={result['latency_ms']}ms"
+        return dict(
+            decision=action,
+            reason=reason,
+            response=outcome.get(
+                "response", reason if not safe else "No inference result"
+            ),
+            model_used=outcome.get("model_used", "none"),
+            cost=outcome.get("cost", 0),
+            latency_ms=round((time.monotonic() - start) * 1000, 2),
+            audit_id=str(uuid.uuid4()),
+            phi_detected=bool(types),
+            entity_count=len(spans),
+            detection_method="local",
+            state=state,
+            redacted=bool(types and safe),
+            escalated=outcome.get("escalated", False),
+            categories=types,
+            spans=spans,
+            protected=safe,
+            payload=outcome.get("payload"),
+            status=status,
+            risk={"BLOCK": "critical", "ALLOW": "low", "REDACT": "moderate"}.get(
+                action, "high"
+            ),
+            policy=self.policy["framework"],
         )
-
-        return result
 
     def recall(self, client_id: str) -> List[Dict[str, Any]]:
         """Pull past decisions for a client from Hindsight memory.

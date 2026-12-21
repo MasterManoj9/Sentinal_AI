@@ -1,39 +1,40 @@
+import os
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def local_model():
+    import spacy
+
+    return spacy.load("en_core_web_sm")
+
+
 # sentinel_ai/detector.py
 # PHI / PII detection engine for Sentinel AI.
-# Uses a two-pass approach: regex pattern matching followed by an optional
-# LLM-based contextual verification pass via cascadeflow.
+# Local patterns with bounded matching time.
 
-import re
+import regex as re
+from sentinel_ai.registry import INDIA, CONTEXT
 import hashlib
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 logger = logging.getLogger("sentinel_ai.detector")
 
 # ─── Regex patterns for common PHI/PII identifiers ───
 
 PHI_PATTERNS: Dict[str, re.Pattern] = {
-    "ssn": re.compile(
-        r"\b(\d{3}[-–—.\s]?\d{2}[-–—.\s]?\d{4})\b"
-    ),
-    "phone": re.compile(
-        r"\b(\+?1?[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4})\b"
-    ),
-    "email": re.compile(
-        r"\b([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})\b"
-    ),
+    "ssn": re.compile(r"\b(\d{3}[-–—.\s]?\d{2}[-–—.\s]?\d{4})\b"),
+    "phone": re.compile(r"\b(\+?1?[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4})\b"),
+    "email": re.compile(r"\b([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})\b"),
     "dob": re.compile(
         r"\b((?:0[1-9]|1[0-2])[/\-](?:0[1-9]|[12]\d|3[01])[/\-](?:19|20)\d{2})\b"
         r"|\b((?:19|20)\d{2}[/\-](?:0[1-9]|1[0-2])[/\-](?:0[1-9]|[12]\d|3[01]))\b"
         r"|\b((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4})\b",
         re.IGNORECASE,
     ),
-    "medical_record_number": re.compile(
-        r"\b(MRN[:\s#]*\d{4,12})\b", re.IGNORECASE
-    ),
-    "ip_address": re.compile(
-        r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b"
-    ),
+    "medical_record_number": re.compile(r"\b(MRN[:\s#]*\d{4,12})\b", re.IGNORECASE),
+    "ip_address": re.compile(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b"),
     "address": re.compile(
         r"\b(\d{1,6}\s+(?:[A-Z][a-z]+\s*){1,4}(?:St(?:reet)?|Ave(?:nue)?|Blvd|Boulevard|Dr(?:ive)?|Ln|Lane|Rd|Road|Ct|Court|Way|Pl(?:ace)?|Cir(?:cle)?)\.?(?:\s*(?:#|Apt|Suite|Unit)\s*\w+)?)\b",
         re.IGNORECASE,
@@ -42,17 +43,14 @@ PHI_PATTERNS: Dict[str, re.Pattern] = {
         r"\b(?:account|acct)[:\s#]*(\d{6,17})\b", re.IGNORECASE
     ),
     "certificate_license": re.compile(
-        r"\b(?:license|cert(?:ificate)?|DEA)[:\s#]*([A-Z]{1,2}\d{5,10})\b", re.IGNORECASE
+        r"\b(?:license|cert(?:ificate)?|DEA)[:\s#]*([A-Z]{1,2}\d{5,10})\b",
+        re.IGNORECASE,
     ),
-    "vehicle_id": re.compile(
-        r"\b(VIN[:\s]*[A-HJ-NPR-Z0-9]{17})\b", re.IGNORECASE
-    ),
+    "vehicle_id": re.compile(r"\b(VIN[:\s]*[A-HJ-NPR-Z0-9]{17})\b", re.IGNORECASE),
     "device_id": re.compile(
         r"\b(?:device[_\s]?id|UDI|serial)[:\s#]*([A-Z0-9\-]{6,30})\b", re.IGNORECASE
     ),
-    "url": re.compile(
-        r"(https?://[^\s,;\"'<>]+)"
-    ),
+    "url": re.compile(r"(https?://[^\s,;\"'<>]+)"),
 }
 
 # Contextual keywords that strongly suggest the presence of PHI even
@@ -139,7 +137,7 @@ def _regex_scan(text: str) -> List[PHIEntity]:
 
     # Structured patterns
     for phi_type, pattern in PHI_PATTERNS.items():
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(text, timeout=0.15):
             span = (match.start(), match.end())
             if span not in seen_spans:
                 seen_spans.add(span)
@@ -159,7 +157,7 @@ def _regex_scan(text: str) -> List[PHIEntity]:
     for phi_type, patterns in CONTEXTUAL_PHI_KEYWORDS.items():
         for pat_str in patterns:
             pat = re.compile(pat_str, re.IGNORECASE)
-            for match in pat.finditer(text):
+            for match in pat.finditer(text, timeout=0.15):
                 span = (match.start(), match.end())
                 if span not in seen_spans:
                     seen_spans.add(span)
@@ -179,143 +177,90 @@ def _regex_scan(text: str) -> List[PHIEntity]:
     return entities
 
 
-def _llm_verify(text: str, regex_entities: List[PHIEntity]) -> Tuple[List[PHIEntity], float]:
-    """Use cascadeflow with a small model to verify and catch contextual PHI.
-
-    This is a second-pass verification that looks for PHI that regex might miss,
-    such as diagnosis names, prescription names, and doctor names in free text.
-
-    Args:
-        text: The original input text.
-        regex_entities: Entities already found by regex.
-
-    Returns:
-        Tuple of (additional entities found by LLM, confidence score).
-    """
-    additional_entities: List[PHIEntity] = []
-    llm_confidence: float = 0.0
-
-    try:
-        from cascadeflow import CascadeFlow
-
-        cascade = CascadeFlow()
-
-        prompt = (
-            "You are a HIPAA PHI detection system. Analyze the following text and identify "
-            "any Protected Health Information (PHI) that might be present. Look specifically for:\n"
-            "- Patient names\n- Doctor/physician names\n- Diagnoses or medical conditions\n"
-            "- Prescription/medication names\n- Medical record numbers\n- Any other HIPAA PHI\n\n"
-            f"Text to analyze:\n{text}\n\n"
-            "Respond ONLY with a JSON array of objects, each with keys: "
-            '"type", "value", "reason". If no PHI found, respond with [].'
+def detect_phi(text, use_llm=True):
+    if not text.strip() or len(text) > 10000:
+        return dict(
+            state="INCOMPLETE",
+            entities=[],
+            phi_detected=False,
+            entity_count=0,
+            method="local",
+            confidence=0,
         )
-
-        response = cascade.generate(
-            prompt=prompt,
-            models=["groq/openai-gpt-oss-120b", "ollama/llama3.1"],
-        )
-
-        if response and hasattr(response, "text"):
-            import json
-            try:
-                # Try to extract JSON from the response
-                resp_text = response.text.strip()
-                # Handle responses wrapped in markdown code blocks
-                if resp_text.startswith("```"):
-                    resp_text = resp_text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-
-                found = json.loads(resp_text)
-                if isinstance(found, list):
-                    existing_values = {e.value.lower() for e in regex_entities}
-                    for item in found:
-                        if isinstance(item, dict) and "value" in item:
-                            if item["value"].lower() not in existing_values:
-                                additional_entities.append(
-                                    PHIEntity(
-                                        entity_type=item.get("type", "unknown"),
-                                        value=item["value"],
-                                        start=text.lower().find(item["value"].lower()),
-                                        end=text.lower().find(item["value"].lower()) + len(item["value"]),
-                                        method="llm",
-                                        confidence=0.85,
-                                    )
-                                )
-                    llm_confidence = 0.85
-            except (json.JSONDecodeError, ValueError):
-                logger.warning("LLM response was not valid JSON; skipping LLM entities.")
-
-    except ImportError:
-        logger.warning("cascadeflow not available; skipping LLM verification pass.")
-    except Exception as e:
-        logger.warning(f"LLM verification failed: {e}; continuing with regex results only.")
-
-    return additional_entities, llm_confidence
-
-
-def detect_phi(text: str, use_llm: bool = True) -> Dict[str, Any]:
-    """Detect Protected Health Information (PHI) in the given text.
-
-    Uses a two-pass approach:
-      1. Regex pass for structured patterns (SSN, phone, email, etc.)
-      2. Optional LLM pass via cascadeflow for contextual PHI (diagnoses, names, etc.)
-
-    Args:
-        text: The text to scan for PHI.
-        use_llm: Whether to run the LLM second-pass verification.
-
-    Returns:
-        Dict with keys:
-            - entities: List of detected entity dicts
-            - confidence: Overall confidence score (0.0 - 1.0)
-            - method: Detection method used ('regex', 'llm', or 'both')
-            - phi_detected: Boolean indicating if any PHI was found
-            - entity_count: Total number of entities detected
-            - query_hash: SHA-256 hash of the input text
-    """
-    if not text or not text.strip():
-        return {
-            "entities": [],
-            "confidence": 0.0,
-            "method": "regex",
-            "phi_detected": False,
-            "entity_count": 0,
-            "query_hash": hashlib.sha256(b"").hexdigest(),
+    hits = _regex_scan(text)
+    for name, pattern in EXTRA.items():
+        for m in re.finditer(pattern, text, re.I, timeout=0.15):
+            hits.append(PHIEntity(name, m.group(), *m.span(), confidence=0.85))
+    # Treat additional literal appearances of identified names consistently.
+    known = {(e.start, e.end) for e in hits}
+    for e in hits.copy():
+        if e.entity_type not in ("patient_name", "doctor_name"):
+            continue
+        for match in re.finditer(re.escape(e.value), text, re.I, timeout=0.15):
+            if match.span() not in known:
+                hits.append(
+                    PHIEntity(
+                        e.entity_type,
+                        match.group(),
+                        *match.span(),
+                        confidence=e.confidence,
+                    )
+                )
+                known.add(match.span())
+    if os.getenv("LOCAL_NER") == "spacy":
+        for entity in local_model()(text).ents:
+            category = {
+                "PERSON": "patient_name",
+                "GPE": "address",
+                "ORG": "organization",
+            }.get(entity.label_)
+            if category:
+                hits.append(
+                    PHIEntity(
+                        category,
+                        entity.text,
+                        entity.start_char,
+                        entity.end_char,
+                        method="spacy",
+                        confidence=0.8,
+                    )
+                )
+    items = []
+    for e in sorted(hits, key=lambda x: x.start):
+        high = e.entity_type in {
+            "ssn",
+            "secret",
+            "aadhaar",
+            "medical_record_number",
+            "account_number",
+            "pan",
+            "passport",
         }
+        items.append(
+            dict(
+                e.to_dict(),
+                entity_type=e.entity_type,
+                detector_source="spacy" if e.method == "spacy" else "local_rules",
+                sensitivity="high" if high else "restricted",
+                validation_status="pattern_only",
+                reason="Local pattern match",
+                recommended_action="BLOCK" if high else "REDACT",
+            )
+        )
+    return dict(
+        state="SENSITIVE" if items else "CLEAN",
+        entities=items,
+        phi_detected=bool(items),
+        entity_count=len(items),
+        confidence=max([e.confidence for e in hits] or [0]),
+        method="regex",
+        query_hash=hashlib.sha256(text.encode()).hexdigest(),
+    )
 
-    # Step 1: Regex scan
-    regex_entities = _regex_scan(text)
-    method = "regex"
-    overall_confidence = max((e.confidence for e in regex_entities), default=0.0)
 
-    # Step 2: Optional LLM verification pass
-    llm_entities: List[PHIEntity] = []
-    if use_llm and regex_entities:
-        llm_entities, llm_conf = _llm_verify(text, regex_entities)
-        if llm_entities:
-            method = "both"
-            overall_confidence = max(overall_confidence, llm_conf)
-        elif regex_entities:
-            # LLM didn't find extra, but we still confirmed with regex
-            method = "regex"
-    elif use_llm and not regex_entities:
-        # No regex hits — still try LLM for contextual PHI
-        llm_entities, llm_conf = _llm_verify(text, [])
-        if llm_entities:
-            method = "llm"
-            overall_confidence = llm_conf
+EXTRA = {
+    "diagnosis": r"\b(?:major depressive disorder|type [12] diabetes|hypertension diagnosis)\b"
+}
 
-    all_entities = regex_entities + llm_entities
-
-    # Sort by position in text
-    all_entities.sort(key=lambda e: e.start)
-
-    query_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-    return {
-        "entities": [e.to_dict() for e in all_entities],
-        "confidence": round(overall_confidence, 3),
-        "method": method,
-        "phi_detected": len(all_entities) > 0,
-        "entity_count": len(all_entities),
-        "query_hash": query_hash,
-    }
+EXTRA.update(INDIA)
+EXTRA.update(CONTEXT)

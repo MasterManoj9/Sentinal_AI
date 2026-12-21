@@ -3,7 +3,6 @@
 # Three hardcoded test scenarios that exercise the Prime compliance gate
 # across different risk levels: BLOCK, REDACT, and non-compliant model attack.
 
-import json
 import logging
 import sys
 from typing import Any, Dict, List

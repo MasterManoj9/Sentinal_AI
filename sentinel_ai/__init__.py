@@ -6,6 +6,6 @@
 
 """Sentinel AI: Compliance infrastructure for AI agents, powered by Prime."""
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 __agent__ = "Prime"
 __project__ = "Sentinel AI"

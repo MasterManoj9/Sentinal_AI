@@ -3,348 +3,565 @@
 # Exposes the Prime compliance gate as a REST API with endpoints for
 # query processing, audit retrieval, health checks, and demo scenarios.
 
-import logging
-import sys
 import os
-from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
 
-from dotenv import load_dotenv
-load_dotenv()
-
-from fastapi import FastAPI, HTTPException, Query, Request, BackgroundTasks
+from fastapi import FastAPI, Request, Depends, Header
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-from groq import AsyncGroq
-
-from sentinel_ai import __version__, __agent__, __project__
-from sentinel_ai.audit import read_recent, read_by_client, get_stats
-from sentinel_ai.config import SentinelConfig
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, ConfigDict
 from sentinel_ai.prime import Prime
 from sentinel_ai.scenarios import run_all_scenarios
-
-logger = logging.getLogger("sentinel_ai.main")
-
-# ─── Configure logging ───
-logging.basicConfig(
-    level=logging.INFO,
-    format='{"time":"%(asctime)s","logger":"%(name)s","level":"%(levelname)s","message":"%(message)s"}',
-    stream=sys.stdout,
+from sentinel_ai.store import (
+    KEY,
+    db,
+    rows,
+    save,
+    verify,
+    MODE,
+    ROLES,
+    require,
+    digest,
+    password,
+    time,
+    secrets,
+    sqlite3,
+    hmac,
+    HTTPException,
+    json,
 )
+from pathlib import Path
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("TRUSTED_ORIGINS", "").split(","),
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+root = Path(__file__).resolve().parent.parent
+app.mount("/assets", StaticFiles(directory=root / "static"))
 
 
-# ─── Pydantic models for request/response shapes ───
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    try:
+        if request.method == "POST":
+            limit = 2000000 if request.url.path == "/inspect" else 65536
+            if (
+                "content-length" not in request.headers
+                or "transfer-encoding" in request.headers
+                or not 0 <= int(request.headers["content-length"]) <= limit
+            ):
+                return JSONResponse({}, 413)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+    except Exception:
+        return JSONResponse({"detail": "Service unavailable"}, 503)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request, exc):
+    return JSONResponse({"detail": "Invalid input"}, 422)
+
+
+@app.get("/")
+def ui():
+    return FileResponse(root / "static" / "index.html")
+
+
+@app.get("/health")
+def health():
+    return dict(
+        status="ok",
+        agent="Prime",
+        project="Sentinel AI",
+        version="2.0",
+        guest_demo=True,
+        workspace_ready=len(KEY) >= 32,
+        signup=MODE in ("demo", "testing", "development")
+        or os.getenv("REGISTRATION") == "enabled",
+        mode=MODE,
+        context="spaCy required"
+        if os.getenv("LOCAL_NER") == "spacy"
+        else "local rule-based only",
+        hindsight=False,
+        cascadeflow=os.getenv("ENABLE_CASCADE") == "yes" and MODE == "production",
+        policy_framework="HIPAA",
+    )
+
+
+class Credentials(BaseModel):
+    name: str = Field(pattern="^[a-zA-Z0-9_-]{3,48}$")
+    password: str = Field(min_length=12, max_length=128)
+
+
+def member(c, cred, org, role):
+    uid = secrets.token_hex(16)
+    try:
+        c.execute(
+            "insert into organization_members values(?,?,?,?,?)",
+            (uid, org, cred.name, password(cred.password, uid), role),
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Account unavailable")
+    return uid
+
+
+@app.post("/auth/{action}")
+def auth(action: str, cred: Credentials):
+    with db() as c:
+        if action == "register":
+            require(
+                MODE in ("testing", "development", "demo")
+                or os.getenv("REGISTRATION") == "enabled"
+            )
+            org = secrets.token_hex(16)
+            c.execute("insert into organizations values(?)", (org,))
+            uid = member(c, cred, org, "owner")
+        else:
+            require(action == "login")
+            r = c.execute(
+                "select * from organization_members where name=?", (cred.name,)
+            ).fetchone()
+            require(
+                r
+                and hmac.compare_digest(
+                    password(cred.password, r["id"]), r["password"]
+                ),
+                401,
+            )
+            uid = r["id"]
+        token = secrets.token_urlsafe(40)
+        c.execute("delete from sessions where expires<?", (time.time(),))
+        c.execute(
+            "insert into sessions values(?,?,?)",
+            (digest(token), uid, time.time() + 3600),
+        )
+        return {"token": token}
+
+
+def session(authorization: str = Header("")):
+    require(authorization.startswith("Bearer ") and len(authorization) > 7, 401)
+    with db() as c:
+        r = c.execute(
+            "select id,org,name,role from organization_members join sessions on member=id where token=? and expires>?",
+            (digest(authorization.removeprefix("Bearer ")), time.time()),
+        ).fetchone()
+        require(r, 401)
+        return dict(r)
+
+
+user = Depends(session)
+
+
+@app.post("/recovery-code")
+def recovery_code(u=user):
+    code = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute(
+            "insert or replace into recovery values(?,?)", (u["id"], digest(code))
+        )
+    return {"one_time_code": code}
+
+
+class Reset(Credentials):
+    code: str
+
+
+@app.post("/reset")
+def reset(r: Reset):
+    with db() as c:
+        member = c.execute(
+            "select member from recovery join organization_members on member=id where name=? and code=?",
+            (r.name, digest(r.code)),
+        ).fetchone()
+        require(member, 401)
+        uid = member[0]
+        c.execute(
+            "update organization_members set password=? where id=?",
+            (password(r.password, uid), uid),
+        )
+        c.execute("delete from sessions where member=?", (uid,))
+        c.execute("delete from recovery where member=?", (uid,))
+        return {"reset": True}
+
+
+@app.get("/me")
+def me(u=user):
+    return u
+
+
+@app.post("/logout")
+def logout(authorization: str = Header(""), u=user):
+    with db() as c:
+        c.execute(
+            "delete from sessions where token=?",
+            (digest(authorization.removeprefix("Bearer ")),),
+        )
+    return {"signed_out": True}
+
+
+@app.post("/members/{role}")
+def create(role: str, cred: Credentials, u=user):
+    require(u["role"] == "owner" and role in ROLES[1:])
+    with db() as c:
+        return {"id": member(c, cred, u["org"], role)}
+
+
+@app.get("/members")
+def members(u=user):
+    require(u["role"] in ROLES[:2])
+    with db() as c:
+        return [
+            dict(r)
+            for r in c.execute(
+                "select name,role from organization_members where org=?", (u["org"],)
+            )
+        ]
+
+
+class GuestPrompt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=1, max_length=1600)
+    support: bool = False
+
+
+@app.post("/guest/query")
+def guest_query(q: GuestPrompt):
+    """Stateless preview. No membership, persistent history, or live inference."""
+    from sentinel_ai.router import mock_inference
+
+    require(bool(q.query.strip()), 422)
+    result = Prime(hindsight_enabled=False).process(q.query, "guest", execute=False)
+    result.pop("audit_id", None)
+    if result["decision"] in ("REDACT", "ALLOW") and result["protected"]:
+        result.update(mock_inference(result["protected"]))
+        if q.support:
+            question = result["protected"].lower()
+            result["response"] = next(
+                (
+                    answer
+                    for term, answer in [
+                        (
+                            "audit",
+                            "Guest checks are temporary. Signed-in workspace requests have an audit record that authorized members can verify.",
+                        ),
+                        (
+                            "document",
+                            "Open Document Inspector in a signed-in workspace to check extracted text. Only use synthetic documents.",
+                        ),
+                        (
+                            "policy",
+                            "Prime checks sensitive data locally. Administrators can simulate and publish stricter rules in Policy Studio.",
+                        ),
+                        (
+                            "local",
+                            "Local-only prompts are withheld in the guest demo. Workspaces can use Ollama on the server without a cloud fallback.",
+                        ),
+                        (
+                            "sign",
+                            "No account is needed to try Prime. Sign in for organization policies, documents and audit history.",
+                        ),
+                    ]
+                    if term in question
+                ),
+                "Prime checks text locally on this server, masks identifiers and withholds restricted prompts. Ask me about audits, documents, policy or local processing.",
+            )
+    elif result["decision"] == "LOCAL_ONLY":
+        result.update(
+            status="withheld",
+            response="Local processing requires a configured workspace. No model was called.",
+        )
+    return result
 
 
 class QueryRequest(BaseModel):
-    """Request body for the /query endpoint."""
-
-    client_id: str = Field(
-        ...,
-        description="Unique identifier for the requesting client.",
-        examples=["client-001"],
-    )
-    query: str = Field(
-        ...,
-        description="The AI query text to evaluate for compliance.",
-        examples=["What are the side effects of Metformin?"],
-    )
-    requested_model: Optional[str] = Field(
-        default=None,
-        description="Optional: specific model to route to (will be validated against policy).",
-        examples=["groq/openai-gpt-oss-120b"],
-    )
+    query: str = Field(min_length=1, max_length=10000)
+    client_id: str = "self"
+    requested_model: str | None = None
+    execute: bool = True
+    restore: bool = False
 
 
-class QueryResponse(BaseModel):
-    """Response body from the /query endpoint."""
-
-    decision: str = Field(..., description="Compliance decision: ALLOW, REDACT, or BLOCK.")
-    reason: str = Field(..., description="Human-readable explanation of the decision.")
-    response: str = Field(..., description="Model response or block notice.")
-    model_used: str = Field(..., description="The model that processed the query (or 'none').")
-    cost: float = Field(..., description="Cost in USD for the model call.")
-    latency_ms: float = Field(..., description="Total processing time in milliseconds.")
-    audit_id: str = Field(..., description="Unique audit trail entry ID.")
-    phi_detected: bool = Field(..., description="Whether PHI was detected in the query.")
-    entity_count: int = Field(..., description="Number of PHI entities detected.")
-    detection_method: str = Field(..., description="Detection method used (regex, llm, both).")
-    redacted: bool = Field(..., description="Whether the query was redacted before routing.")
-    escalated: bool = Field(..., description="Whether the model was escalated.")
-
-
-class ChatRequest(BaseModel):
-    """Request body for the FAQ /chat endpoint."""
-    message: str = Field(..., description="The user's message to the FAQ agent.")
-
-
-class ChatResponse(BaseModel):
-    """Response body for the FAQ /chat endpoint."""
-    response: str = Field(..., description="The agent's reply.")
-
-
-class HealthResponse(BaseModel):
-    """Response body from the /health endpoint."""
-
-    status: str = Field(default="ok")
-    agent: str = Field(default=__agent__)
-    project: str = Field(default=__project__)
-    version: str = Field(default=__version__)
-    hindsight: bool = Field(..., description="Whether Hindsight memory is available.")
-    cascadeflow: bool = Field(..., description="Whether cascadeflow routing is available.")
-    policy_framework: str = Field(..., description="Active compliance framework.")
-
-
-class AuditEntry(BaseModel):
-    """Single audit log entry."""
-
-    audit_id: str = ""
-    timestamp: str = ""
-    event: str = ""
-    agent: str = ""
-    project: str = ""
-    client_id: str = ""
-    query_hash: str = ""
-    decision: str = ""
-    reason: str = ""
-    model_used: str = ""
-    cost: float = 0.0
-    latency_ms: float = 0.0
-    entity_count: int = 0
-    redacted: bool = False
-    metadata: Dict[str, Any] = {}
-
-
-class AuditResponse(BaseModel):
-    """Response body for audit endpoints."""
-
-    entries: List[Dict[str, Any]] = Field(default_factory=list)
-    count: int = 0
-
-
-# ─── Application lifecycle ───
-
-prime_agent: Optional[Prime] = None
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Initialize Prime agent on startup and clean up on shutdown."""
-    global prime_agent
-    logger.info("Initializing Sentinel AI...")
-    try:
-        config = SentinelConfig()
-        prime_agent = Prime(config=config)
-        logger.info(f"{__agent__} agent initialized successfully.")
-    except Exception as e:
-        logger.error(f"Failed to initialize {__agent__}: {e}")
-        prime_agent = Prime(hindsight_enabled=False)
-
-    yield
-
-    logger.info("Shutting down Sentinel AI.")
-
-
-# ─── FastAPI app ───
-
-app = FastAPI(
-    title="Sentinel AI",
-    description="Prime Compliance Gate API",
-    version=__version__,
-    docs_url=None,
-    redoc_url=None,
-    openapi_url=None,
-    lifespan=lifespan,
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Mount the static directory for the spatial UI
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "static")
-os.makedirs(STATIC_DIR, exist_ok=True)
-app.mount("/assets", StaticFiles(directory=STATIC_DIR), name="static")
-
-
-# ─── Endpoints ───
-
-
-@app.post("/query", response_model=QueryResponse, tags=["Core"])
-async def process_query(request: QueryRequest) -> QueryResponse:
-    """Process an AI query through the Prime compliance gate.
-
-    The full pipeline runs: detect PHI → recall memory → evaluate policy →
-    route to approved model → redact if needed → log to audit trail.
-    """
-    global prime_agent
-    if prime_agent is None:
-        prime_agent = Prime(hindsight_enabled=False)
-
-    try:
-        result = prime_agent.process(
-            query=request.query,
-            client_id=request.client_id,
-            requested_model=request.requested_model,
+def process(q, u):
+    require(u["role"] != "auditor")
+    org = u["org"]
+    with db() as c:
+        policies = rows(c, org, "policy_versions")
+        policy = next((x for x in policies if x["published"]), {})
+        days = policy.get("days", 7)
+        c.execute(
+            "delete from decision_history where org=? and stamp<?",
+            (org, time.time() - 86400 * days),
         )
-        return QueryResponse(**result)
-    except Exception as e:
-        logger.error(f"Query processing failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Processing error: {str(e)}")
-
-
-@app.post("/chat", response_model=ChatResponse, tags=["UI"])
-async def process_chat(request: ChatRequest) -> ChatResponse:
-    """Process a chat message for the Support FAQ Agent.
-    
-    Uses Groq to answer questions based strictly on the injected
-    course policies and Sentinel AI capabilities.
-    """
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        return ChatResponse(response="I'm offline right now! Please provide a GROQ_API_KEY in your .env file to enable the support agent.")
-
-    system_prompt = (
-        "You are the Sentinel AI Support Agent, an expert assistant that lives inside the Sentinel AI Dashboard. "
-        "Your job is to answer user questions concisely and helpfully.\n\n"
-        "KNOWLEDGE BASE & COURSE POLICIES:\n"
-        "- Sentinel AI is an enterprise-grade compliance gate that intercepts AI queries in real-time to detect and govern regulated data (like PHI, PII, Financial data).\n"
-        "- It is agnostic: it can enforce ANY policy framework (HIPAA, GDPR, PCI) simply by loading a new JSON rulebook. It is NOT only for medical.\n"
-        "- Core features include: Immutable Audit logging, Cross-Session Memory (via Hindsight) to remember repeat offenders, Cascade Routing to dynamically route to approved models (Groq/Ollama), and Smart Redaction.\n"
-        "- Course Policy: Students must ensure all data handled complies with standard ethical guidelines. The platform enforces these rules automatically. Sentinel AI guarantees zero data leakage.\n"
-        "TONE:\n"
-        "- Be friendly, concise (1-3 sentences max), and extremely professional.\n"
-        "CRITICAL RULE:\n"
-        "- Under NO circumstances should you ever mention or use the word 'hackathon'. Treat this as a production, real-world enterprise product."
+        history = [
+            dict(decision=x["decision"], client_id=u["id"])
+            for x in rows(c, org, "decision_history")
+            if x["client_id"] == u["id"] and x["state"] == "SENSITIVE"
+        ][:5]
+    require(not q.restore or u["role"] in ROLES[:2])
+    result = Prime(hindsight_enabled=False).process(
+        q.query,
+        u["id"],
+        q.requested_model,
+        execute=q.execute,
+        role=u["role"],
+        restore=q.restore,
+        rules=policy.get("rules", []),
+        history=history if MODE == "production" else [],
     )
-
-    try:
-        client = AsyncGroq(api_key=api_key)
-        completion = await client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": request.message}
-            ],
-            temperature=0.3,
-            max_tokens=150,
+    event = {
+        k: result[k]
+        for k in (
+            "audit_id",
+            "decision",
+            "risk",
+            "latency_ms",
+            "categories",
+            "status",
+            "state",
+            "reason",
+            "entity_count",
+            "redacted",
         )
-        return ChatResponse(response=completion.choices[0].message.content or "I couldn't process that.")
-    except Exception as e:
-        logger.error(f"Chat agent error: {e}")
-        return ChatResponse(response="Sorry, I am having trouble connecting to my brain right now.")
+    }
+    event.update(client_id=u["id"], timestamp=time.time(), version=policy.get("id", 0))
+    with db() as c:
+        save(c, org, "audit_events", event)
+        c.execute(
+            "delete from decision_history where org=? and stamp<?",
+            (org, time.time() - 86400 * policy.get("days", 7)),
+        )
+        if q.execute and policy.get("days", 7):
+            save(c, org, "decision_history", event)
+        if result["decision"] in ("BLOCK", "REVIEW"):
+            save(
+                c,
+                org,
+                "incidents" if result["decision"] == "BLOCK" else "review_requests",
+                dict(event, resolution="PENDING"),
+            )
+    return result
 
 
-@app.get("/audit/recent", response_model=AuditResponse, tags=["Audit"])
-async def get_recent_audit(limit: int = Query(default=20, ge=1, le=1000)) -> AuditResponse:
-    """Retrieve the most recent audit log entries.
-
-    Args:
-        limit: Maximum number of entries to return (default: 20).
-    """
-    try:
-        entries = read_recent(limit=limit)
-        return AuditResponse(entries=entries, count=len(entries))
-    except Exception as e:
-        logger.error(f"Audit retrieval failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Audit error: {str(e)}")
+@app.post("/query")
+def query(q: QueryRequest, u=user):
+    return process(q, u)
 
 
-@app.get("/audit/client/{client_id}", response_model=AuditResponse, tags=["Audit"])
-async def get_client_audit(client_id: str) -> AuditResponse:
-    """Retrieve all audit log entries for a specific client.
-
-    Args:
-        client_id: The client identifier to filter by.
-    """
-    try:
-        entries = read_by_client(client_id=client_id)
-        return AuditResponse(entries=entries, count=len(entries))
-    except Exception as e:
-        logger.error(f"Client audit retrieval failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Audit error: {str(e)}")
+class Chat(BaseModel):
+    message: str = Field(min_length=1, max_length=9900)
 
 
-@app.get("/audit/stats", tags=["Audit"])
-async def get_audit_stats() -> Dict[str, Any]:
-    """Get aggregate statistics from the audit log."""
-    try:
-        return get_stats()
-    except Exception as e:
-        logger.error(f"Audit stats failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Stats error: {str(e)}")
+@app.post("/chat")
+def chat(q: Chat, u=user):
+    r = process(
+        QueryRequest(query="Answer this Sentinel AI privacy gateway FAQ. " + q.message),
+        u,
+    )
+    if r["status"] == "mock":
+        r["response"] = (
+            "Prime checks text locally, masks identifiers and withholds restricted prompts. Mock mode uses no cloud model."
+        )
+    return r
 
 
-@app.get("/health", response_model=HealthResponse, tags=["System"])
-async def health_check() -> HealthResponse:
-    """Check the health of the Sentinel AI system.
-
-    Returns the status of all subsystems including Hindsight memory
-    and cascadeflow routing availability.
-    """
-    hindsight_available = False
-    cascadeflow_available = False
-
-    try:
-        import hindsight_client  # noqa: F401
-        hindsight_available = True
-    except ImportError:
-        pass
-
-    try:
-        import cascadeflow  # noqa: F401
-        cascadeflow_available = True
-    except ImportError:
-        pass
-
-    config = SentinelConfig()
-
-    return HealthResponse(
-        status="ok",
-        agent=__agent__,
-        project=__project__,
-        version=__version__,
-        hindsight=hindsight_available,
-        cascadeflow=cascadeflow_available,
-        policy_framework=config.policy.get("framework", "unknown"),
+@app.get("/demo")
+def demo(u=user):
+    require(MODE != "production")
+    results = run_all_scenarios()
+    return dict(
+        status="completed",
+        results=results,
+        scenarios_run=len(results),
+        summary=dict(
+            zip(
+                [
+                    "scenario_1_block_phi",
+                    "scenario_2_redact_medical",
+                    "scenario_3_attack_noncompliant",
+                ],
+                [x["decision"] for x in results],
+            )
+        ),
     )
 
 
-@app.get("/demo", tags=["Demo"])
-async def run_demo() -> Dict[str, Any]:
-    """Run all three demo scenarios and return results.
+@app.get("/audit/{view}")
+@app.get("/audit/client/{client_id}")
+def audit(view: str = "recent", client_id: str = "", limit: int = 100, u=user):
+    require(u["role"] != "employee")
+    with db() as c:
+        data = rows(c, u["org"], "audit_events")
+        if view == "verify":
+            return {"verified": verify(c, u["org"])}
+        if view == "stats":
+            from collections import Counter
 
-    Executes the built-in demo scenarios that exercise the Prime
-    compliance gate across BLOCK, REDACT, and non-compliant model
-    attack scenarios.
-    """
+            return dict(
+                total_events=len(data),
+                recommendations=[
+                    "Review repeated " + k + " findings"
+                    for k, n in Counter(
+                        k for x in data for k in x["categories"]
+                    ).items()
+                    if n >= 3
+                ],
+                decisions=Counter(x["decision"] for x in data),
+                sensitive=sum(bool(x["categories"]) for x in data),
+                entities=Counter(k for x in data for k in x["categories"]),
+                mean_ms=sum(x["latency_ms"] for x in data) / max(1, len(data)),
+            )
+        entries = [x for x in data if not client_id or x["client_id"] == client_id][
+            : max(1, min(limit, 1000))
+        ]
+        return dict(entries=entries, count=len(entries))
+
+
+from fastapi import File
+
+
+@app.post("/inspect")
+def inspect_document(file: bytes = File(), u=user):
+    from .documents import extract
+
     try:
-        results = run_all_scenarios()
-        return {
-            "status": "completed",
-            "scenarios_run": len(results),
-            "results": results,
-            "summary": {
-                "scenario_1_block_phi": results[0].get("decision") if len(results) > 0 else "not run",
-                "scenario_2_redact_medical": results[1].get("decision") if len(results) > 1 else "not run",
-                "scenario_3_attack_noncompliant": results[2].get("decision") if len(results) > 2 else "not run",
-            },
-        }
-    except Exception as e:
-        logger.error(f"Demo execution failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Demo error: {str(e)}")
+        pages = extract(file)
+    except Exception:
+        raise HTTPException(
+            422, "Unsupported, oversized, unreadable or scanned document"
+        )
+    return [
+        dict(process(QueryRequest(query=text, execute=False), u), page=i + 1)
+        for i, text in enumerate(pages)
+    ]
 
 
-@app.get("/", tags=["UI"])
-async def serve_ui():
-    """Serve the Spatial UI dashboard."""
-    index_path = os.path.join(STATIC_DIR, "index.html")
-    if os.path.exists(index_path):
-        return FileResponse(index_path)
-    return {"message": "Sentinel AI UI is building..."}
+from typing import Literal
+
+
+class Rule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity: str = Field(pattern="^[a-z_]{2,32}$")
+    decision: Literal["BLOCK", "REVIEW", "LOCAL_ONLY", "REDACT"]
+    role: Literal["*", "owner", "admin", "employee", "analyst"] = "*"
+    priority: int = 0
+    enabled: bool = True
+
+
+class Policy(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rules: list[Rule] = Field(max_length=100)
+    days: int = Field(default=7, ge=0, le=90)
+
+
+@app.get("/policies")
+def versions(u=user):
+    with db() as c:
+        return rows(c, u["org"], "policy_versions")
+
+
+@app.post("/policies/{action}")
+def update(action: Literal["draft", "publish", "simulate"], p: Policy, u=user):
+    require(u["role"] in ROLES[:2])
+    rules = sorted(
+        [r.model_dump() for r in p.rules if r.enabled],
+        key=lambda r: (
+            -r["priority"],
+            ["BLOCK", "REVIEW", "LOCAL_ONLY", "REDACT"].index(r["decision"]),
+        ),
+    )
+    if action == "simulate":
+        return [
+            Prime().process(
+                t, "simulation", execute=False, rules=rules, role="employee"
+            )
+            for t in (
+                "EMP-0001",
+                "demo@example.org",
+                "confidential memo",
+                "student 1111",
+                "salary 100",
+                "demo@upi",
+            )
+        ]
+    with db() as c:
+        i = save(
+            c,
+            u["org"],
+            "policy_versions",
+            dict(rules=rules, published=action == "publish", days=p.days),
+        )
+        save(
+            c,
+            u["org"],
+            "audit_events",
+            dict(
+                decision="POLICY",
+                version=i,
+                timestamp=time.time(),
+                categories=[],
+                latency_ms=0,
+                client_id=u["id"],
+            ),
+        )
+        if action == "publish":
+            c.execute(
+                "delete from decision_history where org=? and stamp<?",
+                (u["org"], time.time() - 86400 * p.days),
+            )
+        return {"version": i}
+
+
+@app.get("/cases/{table}")
+def cases(table: Literal["incidents", "review_requests"], u=user):
+    require(u["role"] != "employee")
+    with db() as c:
+        records = rows(c, u["org"], table)
+        for x in records:
+            if (
+                x["resolution"] == "PENDING"
+                and table == "review_requests"
+                and x["timestamp"] < time.time() - 86400
+            ):
+                x["resolution"] = "EXPIRED"
+        return records
+
+
+class Resolution(BaseModel):
+    status: Literal["APPROVED", "REJECTED", "RESOLVED", "INVESTIGATING"]
+    note: Literal["verified", "false positive", "restricted", "pending evidence"]
+
+
+@app.post("/cases/{table}/{i}")
+def resolve(
+    table: Literal["incidents", "review_requests"], i: int, r: Resolution, u=user
+):
+    require(u["role"] in ROLES[:3])
+    with db() as c:
+        row = c.execute(
+            f"select data from {table} where id=? and org=?", (i, u["org"])
+        ).fetchone()
+        require(row, 404)
+        data = json.loads(row[0])
+        if table == "review_requests":
+            require(
+                data["resolution"] == "PENDING"
+                and data["timestamp"] > time.time() - 86400
+                and r.status in ("APPROVED", "REJECTED")
+            )
+        else:
+            require(r.status in ("RESOLVED", "INVESTIGATING"))
+        data.update(resolution=r.status, assigned=u["id"])
+        data.setdefault("timeline", []).append(
+            dict(r.model_dump(), actor=u["id"], timestamp=time.time())
+        )
+        c.execute(
+            f"update {table} set data=? where id=? and org=?",
+            (json.dumps(data), i, u["org"]),
+        )
+        return data

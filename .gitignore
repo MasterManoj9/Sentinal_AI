@@ -43,3 +43,7 @@ desktop.ini
 .pytest_cache/
 .coverage
 htmlcov/
+
+*.sqlite3*
+*.db
+.venv-app/

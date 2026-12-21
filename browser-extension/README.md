@@ -1,0 +1,1 @@
+Load unpacked via chrome://extensions in developer mode. Use the popup with the local demo server. Manually paste from ChatGPT, Gemini, Claude or any editor and copy back only after review. No automatic interception. Local check is a limited heuristic. Closing discards the token.

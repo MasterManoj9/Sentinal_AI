@@ -11,6 +11,10 @@ logger = logging.getLogger("sentinel_ai.gate")
 # Entity types that trigger an automatic BLOCK (high-sensitivity identifiers)
 BLOCK_TRIGGER_TYPES = {
     "ssn",
+    "secret",
+    "aadhaar",
+    "passport",
+    "pan",
     "medical_record_number",
     "account_number",
     "biometric",
@@ -71,10 +75,10 @@ def evaluate(
     blocked_models = policy.get("blocked_models", [])
 
     # ── Check 1: Non-compliant model explicitly requested ──
-    if requested_model and requested_model in blocked_models:
-        logger.warning(
-            f"Client '{client_id}' requested blocked model '{requested_model}'."
-        )
+    if requested_model and (
+        requested_model in blocked_models or requested_model not in approved_models
+    ):
+        logger.warning("Client [private] requested blocked model [restricted].")
         return {
             "decision": "BLOCK",
             "model_tier": "none",
@@ -88,7 +92,7 @@ def evaluate(
 
     # ── Check 2: No PHI detected → ALLOW ──
     if not phi_detected or not entities:
-        logger.info(f"No PHI detected for client '{client_id}'. Decision: ALLOW.")
+        logger.info("No PHI detected for client [private]. Decision: ALLOW.")
         return {
             "decision": "ALLOW",
             "model_tier": "compliant",
@@ -110,32 +114,20 @@ def evaluate(
             if past_client == client_id and past_action == "BLOCK":
                 # This client has been blocked before — escalate severity
                 escalated = True
-                logger.info(
-                    f"Client '{client_id}' has prior BLOCK history. Escalating."
-                )
+                logger.info("Client [private] has prior BLOCK history. Escalating.")
                 break
 
     # ── Decision logic ──
 
     # High-sensitivity entities or repeat offender → BLOCK
     if block_triggers or (escalated and confidence > 0.6):
-        trigger_list = list(block_triggers) if block_triggers else list(entity_types)
+        trigger_list = sorted(block_triggers or entity_types)
         first_trigger = trigger_list[0] if trigger_list else "unknown"
-        trigger_entity = next(
-            (e for e in entities if e.get("type", "").lower() == first_trigger),
-            entities[0],
-        )
         reason_parts = [
             f"Query contains high-sensitivity PHI ({', '.join(trigger_list)}).",
         ]
         if escalated:
-            reason_parts.append(
-                f"Client '{client_id}' has prior compliance violations."
-            )
-        reason_parts.append(
-            f"Blocked entity type: {first_trigger}. "
-            f"Value preview: '{trigger_entity.get('value', '?')[:8]}...'."
-        )
+            reason_parts.append("Prior violations.")
         return {
             "decision": "BLOCK",
             "model_tier": "none",
@@ -160,7 +152,7 @@ def evaluate(
             "decision": "REDACT",
             "model_tier": "compliant",
             "reason": (
-                f"Query contains PHI ({', '.join(entity_types)}) eligible for redaction. "
+                f"Query contains PHI ({', '.join(sorted(entity_types))}) eligible for redaction. "
                 f"Applying {policy.get('redaction_strategy', 'mask')} strategy before routing "
                 f"to approved model."
             ),

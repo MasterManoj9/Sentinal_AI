@@ -79,7 +79,7 @@ def _get_bank_id(client_id: str) -> str:
 def _run_async(coro: Any) -> Any:
     """Run an async coroutine synchronously, even inside an existing event loop."""
     try:
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
         with concurrent.futures.ThreadPoolExecutor() as pool:
             return pool.submit(asyncio.run, coro).result()
     except RuntimeError:

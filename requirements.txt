@@ -11,3 +11,7 @@ regex==2024.11.6
 groq==0.25.0
 cascadeflow==1.2.0
 hindsight-client==0.8.3
+python-multipart>=0.0.20
+pypdf>=6.0
+python-docx>=1.1
+Pillow>=11

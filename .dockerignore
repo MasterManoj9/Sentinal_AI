@@ -1,0 +1,11 @@
+*
+!sentinel_ai
+!sentinel_ai/*.py
+!policies
+!policies/*.json
+!static
+!static/*
+!requirements.txt
+**/__pycache__
+**/*.log
+**/.env*

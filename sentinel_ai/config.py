@@ -5,12 +5,11 @@
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-from dotenv import load_dotenv
 
 # Load .env file if present
-load_dotenv()
+# Environment supplied by launcher
 
 
 class SentinelConfig:
