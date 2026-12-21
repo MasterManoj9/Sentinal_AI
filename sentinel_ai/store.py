@@ -50,6 +50,9 @@ def db():
         c.execute(
             "create table if not exists recovery(member text primary key references organization_members, code text unique)"
         )
+        c.execute(
+            "create table if not exists google_accounts(subject text primary key, member text unique references organization_members)"
+        )
         yield c
         c.commit()
     finally:

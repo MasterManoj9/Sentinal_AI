@@ -149,7 +149,11 @@ def _route_via_cascadeflow(
             status="local",
             model_used="ollama/llama3.1",
         )
-    if os.getenv("SENTINEL_MODE") in ("demo", "testing", "development"):
+    if os.getenv("MOCK_INFERENCE") == "yes" or os.getenv("SENTINEL_MODE") in (
+        "demo",
+        "testing",
+        "development",
+    ):
         return mock_inference(query)
     if (
         os.getenv("SENTINEL_MODE") != "production"

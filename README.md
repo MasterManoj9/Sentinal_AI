@@ -1,36 +1,127 @@
-# Sentinel AI 2.0
+# Sentinal AI
+
 **Use AI without exposing what matters.**
 
-Local preview for KAINOS. Prime checks prompts for identifiers, medical details and secrets, applies organization policy and captures a protected mock request. Use synthetic data only. Detection can miss sensitive information.
+[Open the dashboard](https://sentinal-ai-a8ig.onrender.com/) · [Run locally](#run-locally) · [Evaluation](docs/BENCHMARK.md) · [Security limitations](docs/KNOWN_LIMITATIONS.md)
 
-[Existing Render site](https://sentinal-ai-a8ig.onrender.com/) · [Release checks](docs/RENDER.md)
+Sentinal AI checks prompts before an AI provider receives them. Its gateway, **PRIME**, looks for personal details, health information, Indian identifiers and credentials. It decides whether to allow, mask, block, keep local or hold a request for human review.
 
-On the updated dashboard, choose **Try an example** and **Execute Query**. Guest text goes to the Sentinel server for inspection. Only a mock provider receives protected guest text. No session, private workspace or persistent audit record is used. The guest endpoint accepts up to 1,600 characters in the query field of POST /guest/query. Use synthetic examples only. Open Explore tools to find the public evaluation and private workspace tools.
+Built for the KAINOS student innovation challenge, the demo shows what leaves the gateway. Try a fictional prompt and compare the original text, highlighted findings and JSON captured by the mock provider.
 
-## Quick start
-Windows PowerShell
+> Use synthetic examples only. The server receives the text you submit. Detection can miss sensitive content. The hosted demo uses temporary storage, so accounts, policies and history can disappear on restart or redeploy. Choose a unique demo password.
+
+## Try it in a minute
+
+1. Open [Sentinal AI](https://sentinal-ai-a8ig.onrender.com/) in guest mode.
+2. Choose **Email address** in the Live Intercept Gate and select **Execute Query**.
+3. Look for **REDACT** and compare the input with the protected request. The address should become `[REDACTED-EMAIL]`.
+4. Try **Restricted credential**. PRIME should block the request and show no outbound payload.
+5. Select **Explore tools** to browse the workspace. Sign up with a name and a password of at least 12 characters to open a tool.
+
+| Feature | Guest | Signed in |
+|---|---|---|
+| Dashboard and tool descriptions | Visible | Visible |
+| Intercept Gate | Stateless mock preview | Workspace policy and audit record |
+| PRIME chat | Sign-in reminder only | Policy-aware FAQ |
+| Documents, evaluations and workspace tools | Locked | Available according to role |
+| Audit history, policies and members | Locked | Scoped to your organization and permissions |
+
+Each new account starts a separate workspace. Owners can add members. A session lasts up to one hour. Refreshing clears the browser's in-memory token. Sign out to revoke the server session.
+
+## How PRIME works
+
+```mermaid
+flowchart TD
+  A[Prompt] --> B[Scan on the gateway]
+  B --> C{Policy decision}
+  C -->|ALLOW| D[Verify outgoing text]
+  C -->|REDACT| E[Merge spans and replace identifiers]
+  E --> D
+  C -->|BLOCK| F[Withhold request]
+  C -->|REVIEW| G[Hold for a reviewer]
+  C -->|LOCAL_ONLY| H[Restrict to local processing]
+  D --> I[Mock transport or configured provider]
+  I --> J[Inspect response]
+```
+
+PRIME applies local patterns and contextual rules. Optional local spaCy detection requires a separately installed model. Failed mandatory checks stop processing. For signed-in users, the gateway also considers organization policy and recent decisions. Masked text is scanned again and compared with detected values before routing.
+
+| Decision | Example | Outcome |
+|---|---|---|
+| ALLOW | Explain solar power. | Eligible for processing |
+| REDACT | Contact demo@example.org | Replace detected details before routing |
+| BLOCK | password=fictional-demo | Stop before inference |
+| LOCAL_ONLY | Confidential design notes | Restrict processing to loopback Ollama. Guests see a preview only |
+| REVIEW | Possibly sensitive file | Withhold the text. Signed-in requests enter the review queue |
+
+The guest provider is an in-process HTTP mock. Set `MOCK_INFERENCE=yes` to use the same mock for eligible signed-in requests. Its captured body is the serialized request it received. Hosted cloud inference is disabled by default. PRIME can answer common product questions using local FAQ responses. A policy decision and a completed model call are separate outcomes.
+
+## Inside the workspace
+
+- **Overview, Live Request Monitor and Audit Explorer** show recorded activity, entity counts and integrity checks. HMAC-linked audit records can reveal edits. Independent checkpoints are needed to detect removal of recent records.
+- **Secure AI Playground** shows detected spans, decisions, protected prompts and processing outcomes.
+- **Document Inspector** checks extracted text. Use trusted synthetic files. Images require Tesseract. Protected downloads contain extracted text only.
+- **Policy Studio and Incident Center** support simulations, published rule versions, review decisions and incident timelines. Approval does not automatically resubmit a prompt.
+- **Evaluation Lab** compares three rule-based approaches on synthetic examples. Model Management and Integrations show configuration status.
+- **Users and Roles** and **Settings** cover membership, permissions and recovery codes.
+
+## Run locally
+
+Use Python 3.12 from the repository root.
+
+**Windows PowerShell**
+
 ```powershell
 py -3.12 -m venv .venv-app
 .\.venv-app\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv-app\Scripts\python.exe demo.py
 ```
 
-Ubuntu or WSL
+**Linux, macOS or WSL**
+
 ```bash
 python3.12 -m venv .venv-app
 .venv-app/bin/python -m pip install -r requirements.txt
 .venv-app/bin/python demo.py
 ```
 
-Open http://127.0.0.1:8000 and create an organization with a unique demo username and a password of 12 or more characters. The app keeps its own demo database and key under ~/.sentinel-demo. Save a recovery code in Settings. The browser keeps the session token in memory until reload. Sign out to revoke it.
+Visit http://127.0.0.1:8000. The launcher creates a private demo key and SQLite database under `~/.sentinel-demo`. No AI provider key is required. The app reads process environment variables. See [.env.example](.env.example) for configuration names.
 
-## Architecture and API
-FastAPI serves static HTML, CSS and JS. Prime runs local regex and contextual checks, evaluates HIPAA-derived rules plus versioned organization restrictions, merges spans and rescans protected text. BLOCK and REVIEW withhold the request. LOCAL_ONLY uses loopback Ollama with no fallback. The playground shows JSON received by an in-process HTTP mock. All inferred answers go through another scan.
+## Authentication and deployment
 
-POST /auth/register and /auth/login accept name and password. Use Authorization Bearer with the returned token. GET /me verifies a session. POST /logout revokes it. POST /recovery-code rotates the reset code. POST /reset requires name, new password and code.
+- Use a private, stable `AUDIT_KEY` and set `REGISTRATION=enabled` to allow self-service workspace creation. Use a persistent writable `SENTINEL_DB` path for durable accounts. Set `TEMPORARY_STORAGE=yes` to display the storage warning on ephemeral hosts.
+- **Google sign-in** uses Google Identity Services. Create a Web application OAuth client, authorize the exact JavaScript origin and set `GOOGLE_CLIENT_ID` on the server. The button stays disabled until configured. The backend verifies ID tokens and uses the Google subject identifier for a separate account. No client secret is needed. See [Google setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) and [token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
+- Keep AI provider keys server-side. The [Render guide](docs/RENDER.md) covers the existing deployment. For Docker Compose, supply a private `AUDIT_KEY` through the environment and run `docker compose up --build`.
 
-POST /query accepts query, execute, requested_model and restore. Set execute false for a preview. Server membership replaces client_id. POST /chat takes message. POST /inspect takes multipart file. GET /demo runs legacy scenarios in demo mode. GET /health reports configuration only.
+## API quick reference
 
-GET /audit/recent, /audit/stats, /audit/client/{id} and /audit/verify require an authorized role. GET /members and POST /members/{role} manage membership. GET /policies and POST /policies/{simulate,draft,publish} manage versions. Reload a historical version and publish to roll back. GET /cases/{incidents,review_requests} lists cases. POST to the same path plus /{id} with status and note updates the timeline. Review approval records a human assessment and never releases content automatically.
+```bash
+curl -X POST http://127.0.0.1:8000/guest/query \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"Contact demo@example.org"}'
+```
 
-See [engineering report](docs/FINAL_ENGINEERING_REPORT.md), [limitations](docs/KNOWN_LIMITATIONS.md), [benchmark](docs/BENCHMARK.md), [competition walkthrough](docs/kainos/DEMO_SCRIPT.md) and [extension guide](browser-extension/README.md).
+| Endpoint | Purpose |
+|---|---|
+| GET /health | Mode and configuration flags |
+| POST /guest/query | Public preview, up to 1,600 characters |
+| POST /auth/register, /auth/login | Exchange name and password for a session |
+| POST /auth/google | Verify a Google credential when configured |
+| GET /me, POST /logout | Inspect or end a session |
+| POST /query, /chat, /inspect | Protected prompts, PRIME chat and file inspection |
+| GET /evaluation, /audit/stats, /audit/verify | Evaluation, workspace metrics and audit verification |
+
+Protected endpoints require an `Authorization: Bearer <token>` header. The server resolves membership and role from the session.
+
+## Tests and measurement
+
+With the virtual environment active, run the following commands.
+
+```bash
+python -m pytest -q
+python benchmark.py
+```
+
+The benchmark generates 1,200 synthetic prompts split evenly between development and evaluation. It measures detection, policy outcomes, latency and complete labeled strings in mock payloads. Narrow templates limit generalization. See the [methodology and results](docs/BENCHMARK.md), [extension guide](browser-extension/README.md) and [demo walkthrough](docs/kainos/DEMO_SCRIPT.md).
+
+The implementation uses FastAPI, SQLite, vanilla JavaScript and optional provider adapters. The Python package retains its original name, `sentinel_ai`. This is a demonstration project with no regulatory certification.

@@ -10,7 +10,8 @@ function button(c,label,fn,cls=''){const b=el(c,'button',label,cls);b.onclick=as
 async function api(path,data){
  const form=data instanceof FormData
  const r=await fetch('/'+path,{method:data?'POST':'GET',headers:{Authorization:'Bearer '+token,...form?{}:{'Content-Type':'application/json'}},body:form?data:JSON.stringify(data)})
- if(!r.ok)throw Error(({401:'Sign in again.',403:'Your role cannot perform this action.',422:'Check the input or file format.',409:'Name unavailable.'})[r.status]||'Service unavailable • '+r.status)
+ if(r.status===401 && token){location.reload();throw Error('Session expired.')}
+ if(!r.ok)throw Error(({401:'Check your name and password.',429:'Too many attempts. Try again in a minute.',403:'Your role cannot perform this action.',422:'Check the input or file format.',409:'That name is taken. Choose a different name.'})[r.status]||'Service unavailable • '+r.status)
  return r.json()
 }
 function show(c,x){return el(c,'pre',typeof x==='string'?x:JSON.stringify(x,null,2))}
@@ -33,7 +34,7 @@ function playground(){
  }
  button(row,'Analyze',()=>run(false));button(row,'Process →',()=>run(true),'primary')
  el(c,'p','Mock mode captures an in-process HTTP request. Local-only requests require Ollama.')
- const faq=field(c,'Ask Prime about privacy');button(c,'Ask support',async()=>show(c,(await api('chat',{message:faq.value})).response))
+ const faq=field(c,'Ask PRIME about privacy');button(c,'Ask PRIME',async()=>show(c,(await api('chat',{message:faq.value})).response))
 }
 async function openPage(i){
  if(!token)throw Error('Sign in first.')
@@ -73,7 +74,17 @@ async function openPage(i){
  if(['PENDING','INVESTIGATING'].includes(x.resolution)){const note=choice(c,['verified','false positive','restricted','pending evidence'])
  for(const status of table==='incidents'?['INVESTIGATING','RESOLVED']:['APPROVED','REJECTED'])button(c,status,async()=>{await api('cases/'+table+'/'+x.id,{status,note:note.value});await openPage(i)})}}
  }
- if(i===8)show(card('Synthetic evaluation',true),await api('assets/results.json'))
+ if(i===8){
+ const report=await api('evaluation')
+ const panel=card('Evaluation Lab · 600 held-out synthetic prompts',true)
+ el(panel,'p','These scores reflect narrow synthetic templates. They do not predict real-world accuracy.')
+ for(const [key,label] of [['baseline','Original patterns'],['context_rules','Context rules'],['hybrid','Hybrid detection']]){
+  const v=report.test[key]
+  el(panel,'h3',label)
+  el(panel,'p',[(100*v.recall).toFixed(1)+'% recall',(100*v.precision).toFixed(1)+'% precision',v.p95_ms.toFixed(2)+' ms p95'].join(' · '))
+  const bar=el(panel,'meter');bar.max=1;bar.value=v.recall;bar.setAttribute('aria-label',label+' recall')
+ }
+}
  if(i===9){let c=card('Members');show(c,await api('members'));const n=field(c,'Username'),p=field(c,'Temporary password','password'),r=choice(c,['employee','analyst','admin','auditor']);button(c,'Add member',async()=>{await api('members/'+r.value,{name:n.value,password:p.value});await openPage(i)})}
  if(i===11){const c=card('Recovery');button(c,'Generate replacement recovery code',async()=>{const r=await api('recovery-code',{});show(c,r.one_time_code)})}
  if([5,10,11].includes(i)){show(card('Server configuration • read only'),health);el(card('Workspace'),'p','One organization per account. Local Ollama uses loopback. CascadeFlow requires explicit server activation. Provider connectivity unverified. Manual extension available in browser-extension/.')}

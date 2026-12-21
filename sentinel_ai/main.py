@@ -4,6 +4,7 @@
 # query processing, audit retrieval, health checks, and demo scenarios.
 
 import os
+from collections import OrderedDict
 
 from fastapi import FastAPI, Request, Depends, Header
 from fastapi.responses import JSONResponse, FileResponse
@@ -44,10 +45,35 @@ root = Path(__file__).resolve().parent.parent
 app.mount("/assets", StaticFiles(directory=root / "static"))
 
 
+# Per-process ceiling on costly signup, login and anonymous checks.
+_attempts = OrderedDict()
+
+
+def rate_limited(request):
+    if MODE == "testing" or not request.client:
+        return False
+    path = request.url.path
+    if path not in {
+        "/auth/login",
+        "/auth/register",
+        "/auth/google",
+        "/reset",
+        "/guest/query",
+    }:
+        return False
+    key = (request.client.host, path, int(time.monotonic() // 60))
+    _attempts[key] = _attempts.get(key, 0) + 1
+    if len(_attempts) > 10000:
+        _attempts.popitem(last=False)
+    return _attempts[key] > (90 if path == "/guest/query" else 12)
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     try:
         if request.method == "POST":
+            if rate_limited(request):
+                return JSONResponse({"detail": "Try again in a minute"}, 429)
             limit = 2000000 if request.url.path == "/inspect" else 65536
             if (
                 "content-length" not in request.headers
@@ -77,10 +103,14 @@ def ui():
 def health():
     return dict(
         status="ok",
-        agent="Prime",
-        project="Sentinel AI",
+        agent="PRIME",
+        project="Sentinal AI",
+        google_client_id=os.getenv("GOOGLE_CLIENT_ID", ""),
+        temporary_storage=os.getenv("TEMPORARY_STORAGE") == "yes",
         version="2.0",
         guest_demo=True,
+        mock_inference=MODE in ("demo", "testing", "development")
+        or os.getenv("MOCK_INFERENCE") == "yes",
         workspace_ready=len(KEY) >= 32,
         signup=MODE in ("demo", "testing", "development")
         or os.getenv("REGISTRATION") == "enabled",
@@ -95,7 +125,9 @@ def health():
 
 
 class Credentials(BaseModel):
-    name: str = Field(pattern="^[a-zA-Z0-9_-]{3,48}$")
+    name: str = Field(
+        pattern=r"^[\p{L}\p{N}_-][\p{L}\p{M}\p{N} _.-]{0,46}[\p{L}\p{M}\p{N}_-]$"
+    )
     password: str = Field(min_length=12, max_length=128)
 
 
@@ -109,6 +141,56 @@ def member(c, cred, org, role):
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Account unavailable")
     return uid
+
+
+def issue_session(c, uid):
+    token = secrets.token_urlsafe(40)
+    c.execute("delete from sessions where expires<?", (time.time(),))
+    c.execute(
+        "insert into sessions values(?,?,?)",
+        (digest(token), uid, time.time() + 3600),
+    )
+    return {"token": token}
+
+
+class GoogleCredential(BaseModel):
+    credential: str = Field(min_length=1, max_length=8192)
+
+
+def verify_google(token, client_id):
+    from google.oauth2.id_token import verify_oauth2_token
+    from google.auth.transport.requests import Request as GoogleRequest
+
+    try:
+        claims = verify_oauth2_token(token, GoogleRequest(), client_id)
+    except Exception:
+        raise HTTPException(401, "Google verification failed") from None
+    require(bool(claims.get("sub")), 401)
+    return claims["sub"]
+
+
+@app.post("/auth/google")
+def google_login(body: GoogleCredential):
+    client_id = os.getenv("GOOGLE_CLIENT_ID")
+    require(client_id, 503)
+    identity = digest(verify_google(body.credential, client_id))
+    with db() as c:
+        existing = c.execute(
+            "select member from google_accounts where subject=?", (identity,)
+        ).fetchone()
+        if existing:
+            return issue_session(c, existing[0])
+        require(health()["signup"])
+        org = secrets.token_hex(16)
+        c.execute("insert into organizations values(?)", (org,))
+        uid = secrets.token_hex(16)
+        # Reserved namespace prevents matching Google accounts to local names or emails.
+        c.execute(
+            "insert into organization_members values(?,?,?,?,?)",
+            (uid, org, "Google:" + uid[:12], "", "owner"),
+        )
+        c.execute("insert into google_accounts values(?,?)", (identity, uid))
+        return issue_session(c, uid)
 
 
 @app.post("/auth/{action}")
@@ -135,13 +217,7 @@ def auth(action: str, cred: Credentials):
                 401,
             )
             uid = r["id"]
-        token = secrets.token_urlsafe(40)
-        c.execute("delete from sessions where expires<?", (time.time(),))
-        c.execute(
-            "insert into sessions values(?,?,?)",
-            (digest(token), uid, time.time() + 3600),
-        )
-        return {"token": token}
+        return issue_session(c, uid)
 
 
 def session(authorization: str = Header("")):
@@ -156,6 +232,11 @@ def session(authorization: str = Header("")):
 
 
 user = Depends(session)
+
+
+@app.get("/evaluation")
+def evaluation(u=user):
+    return FileResponse(root / "sentinel_ai" / "results.json")
 
 
 @app.post("/recovery-code")
@@ -236,41 +317,17 @@ def guest_query(q: GuestPrompt):
     from sentinel_ai.router import mock_inference
 
     require(bool(q.query.strip()), 422)
+    if q.support:
+        return {
+            "decision": "BLOCK",
+            "response": "Please sign in to use PRIME.",
+            "status": "withheld",
+            "payload": None,
+        }
     result = Prime(hindsight_enabled=False).process(q.query, "guest", execute=False)
     result.pop("audit_id", None)
     if result["decision"] in ("REDACT", "ALLOW") and result["protected"]:
         result.update(mock_inference(result["protected"]))
-        if q.support:
-            question = result["protected"].lower()
-            result["response"] = next(
-                (
-                    answer
-                    for term, answer in [
-                        (
-                            "audit",
-                            "Guest checks are temporary. Signed-in workspace requests have an audit record that authorized members can verify.",
-                        ),
-                        (
-                            "document",
-                            "Open Document Inspector in a signed-in workspace to check extracted text. Only use synthetic documents.",
-                        ),
-                        (
-                            "policy",
-                            "Prime checks sensitive data locally. Administrators can simulate and publish stricter rules in Policy Studio.",
-                        ),
-                        (
-                            "local",
-                            "Local-only prompts are withheld in the guest demo. Workspaces can use Ollama on the server without a cloud fallback.",
-                        ),
-                        (
-                            "sign",
-                            "No account is needed to try Prime. Sign in for organization policies, documents and audit history.",
-                        ),
-                    ]
-                    if term in question
-                ),
-                "Prime checks text locally on this server, masks identifiers and withholds restricted prompts. Ask me about audits, documents, policy or local processing.",
-            )
     elif result["decision"] == "LOCAL_ONLY":
         result.update(
             status="withheld",
@@ -360,13 +417,41 @@ class Chat(BaseModel):
 @app.post("/chat")
 def chat(q: Chat, u=user):
     r = process(
-        QueryRequest(query="Answer this Sentinel AI privacy gateway FAQ. " + q.message),
+        QueryRequest(query="Answer this Sentinal AI privacy gateway FAQ. " + q.message),
         u,
     )
-    if r["status"] == "mock":
-        r["response"] = (
-            "Prime checks text locally, masks identifiers and withholds restricted prompts. Mock mode uses no cloud model."
+    if r["decision"] in ("ALLOW", "REDACT") and r["status"] in ("mock", "disabled"):
+        question = r["protected"].lower()
+        r["response"] = next(
+            (
+                answer
+                for term, answer in [
+                    (
+                        "audit",
+                        "Guest checks are temporary. Signed-in workspace requests have an audit record that authorized members can verify.",
+                    ),
+                    (
+                        "document",
+                        "Open Document Inspector in a signed-in workspace to check extracted text. Only use synthetic documents.",
+                    ),
+                    (
+                        "policy",
+                        "Prime checks sensitive data locally. Administrators can simulate and publish stricter rules in Policy Studio.",
+                    ),
+                    (
+                        "local",
+                        "Local-only prompts are withheld in the guest demo. Workspaces can use Ollama on the server without a cloud fallback.",
+                    ),
+                    (
+                        "sign",
+                        "You can try the guest gate without an account. Sign in for organization policies, documents and audit history.",
+                    ),
+                ]
+                if term in question
+            ),
+            "I’m PRIME. I check prompts for sensitive data and explain privacy controls. Ask me about audits, documents, policies or local processing.",
         )
+        r["status"] = "local FAQ"
     return r
 
 

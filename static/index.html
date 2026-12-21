@@ -1,6 +1,6 @@
-<!doctype html><html lang="en"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Sentinel AI • Prime</title><link id="primeTheme" rel="stylesheet" href="/assets/prime.css">
+<!doctype html><html lang="en"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Sentinal AI • PRIME</title><link id="primeTheme" rel="stylesheet" href="/assets/prime.css">
 <link id="workTheme" rel="stylesheet" href="/assets/app.css" media="not all">
-<body><div id="landing"><div class="topbar"><a href="#tools">Explore tools ↓</a><button id="access">Sign in</button></div>
+<body><div id="landing"><div class="topbar"><span id="visitor">Guest mode</span><a href="#tools">Explore tools ↓</a><button id="access">Sign in</button><button id="join">Sign up</button></div>
 
     <!-- Ambient Background -->
     <div class="orb orb-1"></div>
@@ -9,9 +9,9 @@
     <div class="container">
         <!-- Left: Intro Section -->
         <div class="intro-section">
-            <h1>Meet <span>Prime</span></h1>
+            <h1><small>Meet</small> <span>Sentinal AI</span></h1>
             <p>
-                Sentinel AI checks your prompts before they reach an AI model. Prime detects sensitive information, masks personal details and applies your organization’s routing rules.
+                Sentinal AI checks your prompts before they reach an AI model. PRIME detects sensitive information, masks personal details and applies your organization’s routing rules.
             </p>
 
             <div class="feature-grid">
@@ -81,40 +81,43 @@
 
     <section id="tools"><div class="eyebrow">SENTINEL AI &nbsp; / &nbsp; 2.0</div>
 <h2>Explore the workspace</h2>
-<p>Try the evaluation lab here. Sign in for your organization’s private tools.</p>
+<p id="toolsHint">Sign in to open the tools below.</p>
 <div id="toolList"></div>
 <div id="lab" hidden></div>
 </section>
 <!-- Support Agent Widget -->
-    <button class="chat-widget-btn" id="chatBtn" aria-label="Toggle support" aria-controls="chatWindow">
+    <button class="chat-widget-btn" id="chatBtn" aria-label="Toggle PRIME" aria-controls="chatWindow">
         💬
     </button>
     <div class="chat-window" id="chatWindow">
         <div class="chat-header">
             <div class="dot"></div>
-            Support Agent<button id="closeChat" aria-label="Close support">×</button>
+            PRIME<button id="closeChat" aria-label="Close support">×</button>
         </div>
         <div class="chat-messages" id="chatMessages">
-            <div class="message bot">Hello! I'm the Sentinel AI support agent. How can I help you with privacy checks or routing rules today?</div>
+            <div class="message bot">Please sign in to use PRIME.</div>
         </div>
         <div class="chat-input-area">
-            <input type="text" class="chat-input" id="chatInput" maxlength="1600" placeholder="Ask me anything..." aria-label="Support message">
+            <input type="text" class="chat-input" id="chatInput" maxlength="1600" placeholder="Ask me anything..." aria-label="Message PRIME">
             <button class="chat-send-btn" id="sendMessage" aria-label="Send message">➤</button>
         </div>
     </div>
 
 
 <dialog id="login"><button id="closeLogin" aria-label="Close sign in">×</button>
-<h2>Sentinel AI</h2><p id="intent">Sign in to your workspace.</p>
+<h2 id="formTitle">Sign in</h2><p id="intent"></p>
 <form id="authForm">
-<input id="username" placeholder="Username" autocomplete="username" required pattern="[a-zA-Z0-9_]{3,48}" aria-label="Username">
-<input id="password" type="password" placeholder="Password" autocomplete="current-password" minlength="12" required aria-label="Password">
-<p>Use 3–48 letters, digits or underscores and a password of at least 12 characters.</p>
-<button value="login" class="primary">Sign in</button>
-<button id="register" value="register">Create organization</button>
-<details><summary style="margin-top:16px;cursor:pointer">Recover account</summary>
-<input id="code" type="password" placeholder="Recovery code"><button value="reset">Set new password</button></details>
-<p role="alert" id="loginError"></p></form></dialog></div>
-<div id="workspace" hidden><aside><h2><svg width="32" height="36" viewBox="0 0 32 36"><path d="M16 2L30 8V18Q29 26 16 34Q3 26 2 18V8Z M9 16L14 21L23 11" fill="none" stroke="#22d3ee" stroke-width="3"/></svg> Sentinel AI</h2><small>WORKSPACE</small><input id=search placeholder="Find a screen…" aria-label=Search><nav></nav></aside>
-<main><header><button id=menu aria-label="Toggle menu">☰</button><span id=identity>Private workspace</span><span id=mode>Connecting…</span><button id=exit hidden>Sign out</button></header><button id="backPrime">← Prime dashboard</button><article><small>PRIME &nbsp; / &nbsp; DATA GOVERNANCE</small><h1 id=title>Use AI without exposing what matters.</h1><section id=view></section><p id=notice role=status></p></article></main></div>
+<label for="username">Name</label>
+<input id="username" placeholder="Your name" autocomplete="username" required minlength="2" maxlength="48">
+<label for="password">Password</label>
+<input id="password" type="password" placeholder="At least 12 characters" autocomplete="current-password" minlength="12" maxlength="128" required>
+<button id="submitAuth" class="primary">Sign in</button>
+</form>
+<div class="divider">or</div>
+<div id="google"><button disabled>Sign in with Google</button><p>Google sign-in is not configured yet.</p></div>
+<button id="switchAuth">Create an account</button>
+<p id="storageNotice" hidden>Demo storage is temporary. Accounts and history can reset when the service restarts. Use a unique demo password.</p>
+<p role="alert" id="loginError"></p></dialog></div>
+<div id="workspace" hidden><aside><h2><svg width="32" height="36" viewBox="0 0 32 36"><path d="M16 2L30 8V18Q29 26 16 34Q3 26 2 18V8Z M9 16L14 21L23 11" fill="none" stroke="#22d3ee" stroke-width="3"/></svg> Sentinal AI</h2><small>WORKSPACE</small><input id=search placeholder="Find a screen…" aria-label=Search><nav></nav></aside>
+<main><header><button id=menu aria-label="Toggle menu">☰</button><span id=identity>Private workspace</span><span id=mode>Connecting…</span><button id=exit hidden>Sign out</button></header><button id="backPrime">← Sentinal AI dashboard</button><article><small>PRIME &nbsp; / &nbsp; DATA GOVERNANCE</small><h1 id=title>Use AI without exposing what matters.</h1><section id=view></section><p id=notice role=status></p></article></main></div>
 <script src="/assets/app.js"></script><script src="/assets/prime.js"></script></body></html>

@@ -194,3 +194,39 @@ def test_missing_auth_before_private_storage():
     with patch("sentinel_ai.main.db") as database:
         assert TestClient(app).get("/audit/recent").status_code == 401
         database.assert_not_called()
+
+
+def test_tools_and_prime_require_signin():
+    guest = TestClient(app)
+    assert guest.get("/assets/results.json").status_code == 404
+    assert guest.get("/evaluation").status_code == 401
+    assert guest.post("/chat", json={"message": "hello"}).status_code == 401
+    with patch("sentinel_ai.main.Prime") as engine:
+        r = guest.post("/guest/query", json={"query": "hello", "support": True}).json()
+        assert r["response"] == "Please sign in to use PRIME."
+        engine.assert_not_called()
+    c = account()
+    assert "hybrid" in c.get("/evaluation").json()["test"]
+    assert (
+        "audit record" in c.post("/chat", json={"message": "audit"}).json()["response"]
+    )
+
+
+def test_google_identity(monkeypatch):
+    c = TestClient(app)
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    assert c.post("/auth/google", json={"credential": "fake"}).status_code == 503
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "unit-test")
+    with patch("google.oauth2.id_token.verify_oauth2_token", side_effect=ValueError):
+        assert c.post("/auth/google", json={"credential": "fake"}).status_code == 401
+    with patch(
+        "google.oauth2.id_token.verify_oauth2_token",
+        return_value={"sub": "example-owner"},
+    ) as check:
+        ids = []
+        for _ in range(2):
+            t = c.post("/auth/google", json={"credential": "synthetic"}).json()["token"]
+            ids.append(
+                c.get("/me", headers={"Authorization": "Bearer " + t}).json()["id"]
+            )
+        assert check.call_args.args[2] == "unit-test" and ids[0] == ids[1]

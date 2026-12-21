@@ -1,6 +1,7 @@
 *
 !sentinel_ai
 !sentinel_ai/*.py
+!sentinel_ai/results.json
 !policies
 !policies/*.json
 !static

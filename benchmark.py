@@ -152,7 +152,7 @@ if __name__ == "__main__":
                     blocked_sent=counts["blocked_sent"],
                     local_sent=counts["local_sent"],
                 )
-    Path("static/results.json").write_text(json.dumps(report, indent=2))
+    Path("sentinel_ai/results.json").write_text(json.dumps(report, indent=2))
     with open("docs/results.csv", "w", newline="") as f:
         w = csv.writer(f)
         keys = list(metrics(Counter()))
