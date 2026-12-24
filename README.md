@@ -2,7 +2,7 @@
 
 **Use AI without exposing sensitive data.**
 
-This local release candidate adds an interactive [guided demonstration](http://127.0.0.1:8000/#tour), public Trust Center, 17 prompt examples and six synthetic workspace previews. See the [engineering report](docs/v2.1/FINAL_REPORT.md) for verification, limitations and deployment preparation. The linked hosted service may run an earlier version.
+This release adds an interactive [guided demonstration](http://127.0.0.1:8000/#tour), public Trust Center, 17 prompt examples and six synthetic workspace previews. See the [engineering report](docs/v2.1/FINAL_REPORT.md) for verification, limitations and deployment preparation. [Open the hosted tour](https://sentinal-ai-a8ig.onrender.com/#tour).
 
 [Open the dashboard](https://sentinal-ai-a8ig.onrender.com/) · [Run locally](#run-locally) · [Evaluation](docs/BENCHMARK.md) · [Security limitations](docs/KNOWN_LIMITATIONS.md)
 

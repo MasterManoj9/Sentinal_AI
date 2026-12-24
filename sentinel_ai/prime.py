@@ -231,7 +231,7 @@ class Prime:
 
         try:
             return recall_rules(client_id)
-        except Exception as e:
+        except Exception:
             logger.warning("Recall unavailable")
             return []
 
@@ -256,7 +256,7 @@ class Prime:
 
         try:
             return reflect(client_id)
-        except Exception as e:
+        except Exception:
             logger.warning("Reflection unavailable")
             return {
                 "client_id": client_id,

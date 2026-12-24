@@ -98,3 +98,7 @@ Review untracked files separately. Do not include environment files, private key
 [Baseline](baseline-home.png) · [Laptop](home-1366.png) · [Phone](home-390.png) · [Comparison](comparison.png) · [Overview](overview.png) · [Mobile inspection](mobile-inspector.png)
 
 Suitable for a controlled KAINOS demonstration with fictional data and clearly identified simulation. A customer pilot still needs independent security and privacy review, live provider verification, backup and restore validation, stronger operational controls and representative evaluation data.
+
+## Subsequent authorized release
+
+After the local review, the owner requested publication. Commit 133343e was pushed to main and deployed to the existing Render service. The additive access migration was applied to Supabase. A live lookup incremented the PostgreSQL application role’s session query counter. The guest checks returned all five decisions. The initial GitHub workflow flagged two unused exception bindings. Removing them passed local Ruff and 86 tests. The original local-only statements above describe the pre-release review.
