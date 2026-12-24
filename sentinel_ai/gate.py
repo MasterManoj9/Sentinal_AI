@@ -96,7 +96,7 @@ def evaluate(
         return {
             "decision": "ALLOW",
             "model_tier": "compliant",
-            "reason": "No protected health information detected in the query.",
+            "reason": "No sensitive information was detected. This request is permitted under the active policy.",
         }
 
     # ── Check 3: Categorize detected entities ──
@@ -124,7 +124,10 @@ def evaluate(
         trigger_list = sorted(block_triggers or entity_types)
         first_trigger = trigger_list[0] if trigger_list else "unknown"
         reason_parts = [
-            f"Query contains high-sensitivity PHI ({', '.join(trigger_list)}).",
+            "Authentication credentials were detected. External transmission is prohibited by the active policy."
+            if "secret" in entity_types else
+            "An Indian tax identifier was detected. The active policy restricts its external transmission."
+            if "pan" in entity_types else "The active policy prohibits transmission of restricted information."
         ]
         if escalated:
             reason_parts.append("Prior violations.")
@@ -152,9 +155,11 @@ def evaluate(
             "decision": "REDACT",
             "model_tier": "compliant",
             "reason": (
-                f"Query contains PHI ({', '.join(sorted(entity_types))}) eligible for redaction. "
-                f"Applying {policy.get('redaction_strategy', 'mask')} strategy before routing "
-                f"to approved model."
+                "An employee name was detected and replaced with a protected placeholder."
+                if "employee_name" in entity_types else
+                "Health information was detected and protected under the active policy."
+                if entity_types & {"diagnosis","prescription","patient_name","medical_record_number"} else
+                "Sensitive information was detected and replaced with protected placeholders."
             ),
             "redactions": redaction_list,
             "entity_count": len(entities),

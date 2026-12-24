@@ -73,16 +73,24 @@ class Prime:
         from sentinel_ai.detector import detect_phi as verify
 
         start = time.monotonic()
+        timings = {}
+        def timed(name, fn, *args, **kwargs):
+            before = time.perf_counter_ns()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                timings[name] = (time.perf_counter_ns() - before) / 1e6
         state = "ERROR"
         action = "BLOCK"
         safe = ""
         outcome = {}
         reason = "Mandatory checks unavailable"
         mapping = {}
+        findings = []
         types = []
         spans = []
         try:
-            d = detect_phi(query, use_llm=False)
+            d = timed("detection", detect_phi, query, use_llm=False)
             state = d["state"]
             es = d["entities"]
             if (
@@ -92,8 +100,9 @@ class Prime:
             ):
                 raise ValueError()
             types = sorted(set(e["type"] for e in es))
+            findings = [{k:e[k] for k in ("classification","domain","sensitivity","confidence","start","end")} for e in es]
             spans = [[e["start"], e["end"]] for e in es]
-            decision = evaluate(
+            decision = timed("policy", evaluate,
                 d, self.policy, client_id, history or [], requested_model
             )
             action = decision["decision"]
@@ -109,7 +118,7 @@ class Prime:
                         reason = "Restricted category " + key
                 for rule in rules:
                     if (
-                        rule["entity"] in types
+                        (rule["entity"] in types or rule["entity"] == "patient_name" and any(t.endswith("_name") for t in types))
                         and rule["role"] in ("*", role)
                         and ["REDACT", "LOCAL_ONLY", "REVIEW", "BLOCK"].index(
                             rule["decision"]
@@ -126,10 +135,12 @@ class Prime:
                         raise ValueError()
                     if len(es) > 256:
                         raise ValueError()
-                    safe = redact_text(query, es, mapping=mapping)
+                    safe = timed("redaction", redact_text, query, es, mapping=mapping)
+                    if not safe.strip():
+                        raise ValueError()
                     if any(token in query for token in mapping.values()):
                         raise ValueError()
-                    if verify(safe, False)["state"] != "CLEAN" or any(
+                    if timed("verification", verify, safe, False)["state"] != "CLEAN" or any(
                         e["value"].casefold() in safe.casefold() for e in es
                     ):
                         raise ValueError()
@@ -157,18 +168,20 @@ class Prime:
                     if "ollama/llama3.1" not in self.config.approved_models:
                         raise ValueError()
                     models = ["ollama/llama3.1"]
-                outcome = route(
+                outcome = timed("provider", route,
                     safe,
                     dict(decision="REDACT" if es else "ALLOW", protected=safe),
                     dict(self.policy, local=local, approved_models=models),
                 )
+                outcome = dict(outcome)
                 status = outcome.get("status", "processed")
                 response = outcome["response"]
-                if verify(response, False)["state"] != "CLEAN":
+                if timed("response", verify, response, False)["state"] != "CLEAN":
                     raise ValueError()
                 if restore and time.monotonic() - start < 60:
                     for value, token in mapping.items():
-                        response = response.replace(token, value)
+                        if token.startswith("[PERSON_"):
+                            response = response.replace(token, value)
                     outcome["response"] = response
             except Exception:
                 outcome = {}
@@ -184,7 +197,7 @@ class Prime:
             ),
             model_used=outcome.get("model_used", "none"),
             cost=outcome.get("cost", 0),
-            latency_ms=round((time.monotonic() - start) * 1000, 2),
+            latency_ms=(time.monotonic() - start) * 1000, timings=timings,
             audit_id=str(uuid.uuid4()),
             phi_detected=bool(types),
             entity_count=len(spans),
@@ -192,7 +205,7 @@ class Prime:
             state=state,
             redacted=bool(types and safe),
             escalated=outcome.get("escalated", False),
-            categories=types,
+            categories=types, findings=findings,
             spans=spans,
             protected=safe,
             payload=outcome.get("payload"),
@@ -219,7 +232,7 @@ class Prime:
         try:
             return recall_rules(client_id)
         except Exception as e:
-            logger.warning(f"Recall failed for client '{client_id}': {e}")
+            logger.warning("Recall unavailable")
             return []
 
     def reflect(self, client_id: str) -> Dict[str, Any]:
@@ -244,9 +257,9 @@ class Prime:
         try:
             return reflect(client_id)
         except Exception as e:
-            logger.warning(f"Reflect failed for client '{client_id}': {e}")
+            logger.warning("Reflection unavailable")
             return {
                 "client_id": client_id,
-                "analysis": f"Reflection unavailable: {str(e)}",
+                "analysis": "Reflection unavailable",
                 "source": "error",
             }

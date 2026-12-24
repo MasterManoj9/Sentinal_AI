@@ -1,0 +1,13 @@
+SET LOCAL search_path TO sentinal;
+CREATE TABLE IF NOT EXISTS invitations(code text PRIMARY KEY, org text NOT NULL REFERENCES organizations, role text NOT NULL, expires double precision NOT NULL, state text NOT NULL);
+CREATE TABLE IF NOT EXISTS access_state(member text PRIMARY KEY REFERENCES organization_members, state text NOT NULL);
+CREATE TABLE IF NOT EXISTS recovery_expiry(member text PRIMARY KEY REFERENCES organization_members, expires double precision NOT NULL);
+ALTER TABLE invitations ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE ON invitations TO sentinal_app;
+CREATE POLICY backend ON invitations TO sentinal_app USING (true) WITH CHECK (true);
+ALTER TABLE access_state ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE ON access_state TO sentinal_app;
+CREATE POLICY backend ON access_state TO sentinal_app USING (true) WITH CHECK (true);
+ALTER TABLE recovery_expiry ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE ON recovery_expiry TO sentinal_app;
+CREATE POLICY backend ON recovery_expiry TO sentinal_app USING (true) WITH CHECK (true);

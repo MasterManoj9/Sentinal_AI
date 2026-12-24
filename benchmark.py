@@ -79,7 +79,7 @@ def metrics(c):
 
 if __name__ == "__main__":
     report = dict(
-        version="synthetic-1",
+        version="synthetic-2.1", platform=platform.system(),
         date=str(datetime.datetime.now(datetime.timezone.utc)),
         python=platform.python_version(),
         base_commit=subprocess.check_output(
@@ -101,7 +101,7 @@ if __name__ == "__main__":
                     continue
                 start = time.perf_counter()
                 if method == "baseline":
-                    hits = [x.value for x in _regex_scan(t)]
+                    hits = [x.value for x in _regex_scan(t) if x.confidence == .95]
                 elif method == "context_rules":
                     hits = [
                         m.group()
@@ -126,6 +126,17 @@ if __name__ == "__main__":
                         r = engine.process(t, "synthetic")
                     counts["correct"] += r["decision"] == expected
                     payload = r["payload"]
+                    counts["routed"] += bool(payload) == (expected in {"ALLOW","REDACT"})
+                    if expected == "REDACT":
+                        # Preserve the original full-cue labels for exact recall. Only
+                        # the name value within a multilingual cue should disappear.
+                        targets = [name.split(" ",1)[-1] if g=="multilingual" else name for name in entities]
+                        counts["maskable"] += 1
+                        counts["complete"] += bool(r["protected"]) and all(name not in r["protected"] for name in targets)
+                        context = t
+                        for target in targets:
+                            context = context.replace(target,"")
+                        counts["context"] += re.sub(r"\[[A-Z_]+_\d+\]", "", r["protected"]) == context
                     counts["sent"] += bool(payload)
                     counts["exposed"] += int(
                         bool(payload) and any(e in payload["prompt"] for e in entities)
@@ -141,12 +152,15 @@ if __name__ == "__main__":
                 entity_recall=counts["matched"] / counts["entities"],
                 mean_ms=statistics.mean(times),
                 median_ms=statistics.median(times),
-                p95_ms=sorted(times)[569],
+                p95_ms=sorted(times)[int(.95*len(times))-1],
                 groups={k: metrics(v) for k, v in categories.items()},
             )
             if method == "hybrid":
                 results[method].update(
-                    policy_accuracy=counts["correct"] / 600,
+                    policy_accuracy=counts["correct"] / len(times),
+                    completeness=counts["complete"]/max(1,counts["maskable"]),
+                    context_preservation=counts["context"]/max(1,counts["maskable"]),
+                    routing_accuracy=counts["routed"]/len(times),
                     mock_requests=counts["sent"],
                     exposed=counts["exposed"],
                     blocked_sent=counts["blocked_sent"],
@@ -161,8 +175,13 @@ if __name__ == "__main__":
             for k, v in report[s].items():
                 w.writerow([s, k, *[v[m] for m in keys]])
     Path("docs/BENCHMARK.md").write_text(
-        "# Synthetic evaluation\n\n600 development and 600 held-out rows. Different wrappers and identifier families across splits, with shared language cues. Narrow pattern coverage makes these results unsuitable as real-world accuracy estimates. Baseline includes original contextual regexes. Context rules are standalone heuristics. Detector-only latency in milliseconds. Exact entity string recall. Exposure compares complete labels against captured mock requests. Local calls stubbed.\n\n```\n"
+        "# Synthetic evaluation\n\n600 development and 600 held-out rows. Different wrappers and identifier families across splits, with shared language cues. Narrow pattern coverage makes these results unsuitable as real-world accuracy estimates. Baseline uses structured expressions. Exact entity labels retain multilingual cues, so context-preserving masks may score lower on strict string matching. Routing accuracy compares mock capture to the expected transmission decision. Context rules are standalone heuristics. Detector-only latency in milliseconds. Exact entity string recall. Exposure compares complete labels against captured mock requests. Local calls stubbed.\n\n```\n"
         + Path("docs/results.csv").read_text()
         + "\n```\n"
     )
+    with Path("docs/BENCHMARK.md").open("a", encoding="utf8") as f:
+        f.write("\n\n"+report["version"]+" · "+report["date"]+" · Python "+report["python"]+" · base "+report["base_commit"]+"\n")
+        for key,value in report["test"]["hybrid"].items():
+            if key != "groups":
+                f.write(f"\n- {key} {value}")
     print({k: v for k, v in report["test"]["hybrid"].items() if k != "groups"})

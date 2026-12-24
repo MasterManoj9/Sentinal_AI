@@ -1,0 +1,7 @@
+# Security review
+
+Guest requests perform server-side checks with inference disabled before eligible text enters the in-process mock. The public FAQ is static, the public tour uses synthetic guest requests, and preview images came from an isolated SQLite account. Authenticated requests apply server-side membership and policy checks. Missing detection, malformed spans and failed verification withhold routing. Review and block do not route. The local branch fixes the destination to loopback. Cloud responses receive another scan.
+
+Invitation codes and recovery codes are random and stored as digests. Invitations are consumed with a conditional database update. New recovery codes have a separate expiry table. Older codes without an expiry record remain valid until first use or replacement. The owner cannot suspend themselves. The backend checks active status on session use. Role changes invalidate sessions. Authentication, recovery and invitation acceptance use the existing per-process limiter.
+
+Session storage is readable by same-origin scripts. Maintain strict script controls and TLS. Treat the app as a synthetic demo until an independent review covers XSS, distributed rate limits, tenant isolation, backups, malware scanning and sandboxed parser limits. The application database role spans organizations. API checks enforce tenant boundaries. Signature verification covers retained event JSON and order. It cannot establish completeness without a separate checkpoint. Provider calls can precede audit persistence. See [limitations](../KNOWN_LIMITATIONS.md).

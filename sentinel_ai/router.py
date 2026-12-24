@@ -165,12 +165,12 @@ def _route_via_cascadeflow(
         raise RuntimeError()
     try:
         result = _run_async(
-            agent.run(
+            asyncio.wait_for(agent.run(
                 query=query,
                 max_tokens=1024,
                 temperature=0.7,
                 domain_hint="medical",
-            )
+            ), timeout=25)
         )
 
         latency_ms = round((time.time() - start_time) * 1000, 2)
@@ -193,10 +193,7 @@ def _route_via_cascadeflow(
             escalated = getattr(result, "escalated", False) or False
 
         if not response_text:
-            response_text = (
-                "[Sentinel AI] Approved model returned an empty response. "
-                "The query was compliant and routed successfully."
-            )
+            raise RuntimeError("Empty model response")
 
         return {
             "response": response_text,

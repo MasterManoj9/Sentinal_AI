@@ -1,10 +1,12 @@
-# Sentinal AI
+# Sentinel AI 2.1
 
-**Use AI without exposing what matters.**
+**Use AI without exposing sensitive data.**
+
+This local release candidate adds an interactive [guided demonstration](http://127.0.0.1:8000/#tour), public Trust Center, 17 prompt examples and six synthetic workspace previews. See the [engineering report](docs/v2.1/FINAL_REPORT.md) for verification, limitations and deployment preparation. The linked hosted service may run an earlier version.
 
 [Open the dashboard](https://sentinal-ai-a8ig.onrender.com/) · [Run locally](#run-locally) · [Evaluation](docs/BENCHMARK.md) · [Security limitations](docs/KNOWN_LIMITATIONS.md)
 
-Sentinal AI checks prompts before an AI provider receives them. Its gateway, **PRIME**, looks for personal details, health information, Indian identifiers and credentials. It decides whether to allow, mask, block, keep local or hold a request for human review.
+Sentinel AI checks prompts before an AI provider receives them. Its gateway, **PRIME**, looks for personal details, health information, Indian identifiers and credentials. It decides whether to allow, mask, block, keep local or hold a request for human review.
 
 Built for the KAINOS student innovation challenge, the demo shows what leaves the gateway. Try a fictional prompt and compare the original text, highlighted findings and protected text captured by the mock provider.
 
@@ -12,9 +14,9 @@ Built for the KAINOS student innovation challenge, the demo shows what leaves th
 
 ## Try it in a minute
 
-1. Open [Sentinal AI](https://sentinal-ai-a8ig.onrender.com/) in guest mode.
-2. Choose **Email address** in the Live Intercept Gate and select **Execute Query**.
-3. Look for **REDACT** and compare the input with the protected request. The address should become `[REDACTED-EMAIL]`.
+1. Start the local server below and open [Sentinel AI](http://127.0.0.1:8000/) in guest mode.
+2. Choose **Email address** in the Live Intercept Gate and select **Analyze and protect**.
+3. Look for **REDACT** and compare the input with the protected request. The address should become `[EMAIL_01]`.
 4. Try **Restricted credential**. PRIME should block the request and show no outbound payload.
 5. Select **Explore tools** to browse the workspace. Sign up with a name and a password of at least 12 characters to open a tool.
 
@@ -22,11 +24,11 @@ Built for the KAINOS student innovation challenge, the demo shows what leaves th
 |---|---|---|
 | Dashboard and tool descriptions | Visible | Visible |
 | Intercept Gate | Stateless mock preview | Workspace policy and audit record |
-| PRIME chat | Sign-in reminder only | Policy-aware FAQ |
-| Documents, evaluations and workspace tools | Locked | Available according to role |
+| PRIME chat | Public browser FAQ | Policy-aware FAQ |
+| Documents and private workspace tools | Locked | Available according to role |
 | Audit history, policies and members | Locked | Scoped to your organization and permissions |
 
-Each new account starts a separate workspace. Owners can add members. A session lasts up to one hour. Refreshing clears the browser's in-memory token. Sign out to revoke the server session.
+Self-registration creates a workspace. Invitation acceptance joins the issuing workspace. A session lasts up to one hour. A reload restores the current tab’s session. Sign out to revoke the server session.
 
 ## How PRIME works
 
@@ -98,8 +100,12 @@ Visit http://127.0.0.1:8000. The launcher creates a private demo key and SQLite 
 
 ## Authentication and deployment
 
+The browser keeps the one-hour bearer session in session storage for same-tab reloads. Sign out on shared devices. Settings generates a one-time recovery code valid for 30 days. Store it privately. Choose Forgot password on the sign-in dialog to redeem it. No email is sent.
+
+Workspace managers can create single-use invitations under Users and Roles. Share the code privately and have the recipient choose Use invitation within 24 hours. Suspending or revoking membership invalidates sessions. Revocation is permanent. Before a PostgreSQL rollout, apply the [access migration](supabase/migrations/202612210002_access.sql) as detailed in the [checklist](docs/v2.1/DEPLOYMENT_CHECKLIST.md).
+
 - Use a private, stable `AUDIT_KEY` and set `REGISTRATION=enabled` to allow self-service workspace creation. Use a persistent writable `SENTINEL_DB` path for durable accounts. Set `TEMPORARY_STORAGE=yes` to display the storage warning on ephemeral hosts.
-- **Google sign-in** uses Google Identity Services. Create a Web application OAuth client, authorize the exact JavaScript origin and set `GOOGLE_CLIENT_ID` on the server. The button stays disabled until configured. The backend verifies ID tokens and uses the Google subject identifier for a separate account. No client secret is needed. See [Google setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) and [token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
+- **Google sign-in** uses Google Identity Services. Create a Web application OAuth client, authorize the exact JavaScript origin and set `GOOGLE_CLIENT_ID` on the server. The control stays hidden until configured and loaded. The backend verifies ID tokens and uses the Google subject identifier for a separate account. No client secret is needed. See [Google setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) and [token verification](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
 - Keep AI provider keys server-side. The [Render guide](docs/RENDER.md) covers the existing deployment. For Docker Compose, supply a private `AUDIT_KEY` through the environment and run `docker compose up --build`.
 
 ## API quick reference

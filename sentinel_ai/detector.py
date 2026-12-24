@@ -14,7 +14,7 @@ def local_model():
 # Local patterns with bounded matching time.
 
 import regex as re
-from sentinel_ai.registry import INDIA, CONTEXT
+from sentinel_ai.registry import INDIA, CONTEXT, NAMES, NAME, classify
 import hashlib
 import logging
 from typing import Any, Dict, List
@@ -56,17 +56,6 @@ PHI_PATTERNS: Dict[str, re.Pattern] = {
 # Contextual keywords that strongly suggest the presence of PHI even
 # without matching a structured regex pattern.
 CONTEXTUAL_PHI_KEYWORDS: Dict[str, List[str]] = {
-    "patient_name": [
-        r"\bpatient(?:\s+name)?[:\s]+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})",
-        r"\bname[:\s]+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})",
-        r"\bMr\.?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
-        r"\bMrs\.?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
-        r"\bDr\.?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
-    ],
-    "doctor_name": [
-        r"\b(?:doctor|physician|Dr\.?)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
-        r"\b(?:attending|treating|referring)\s+(?:physician|doctor)[:\s]+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
-    ],
     "diagnosis": [
         r"\b(?:diagnos(?:is|ed)|condition|disorder)[:\s]+([^\n,;]{3,60})",
         r"\bICD[\-\s]?10[:\s]*([A-Z]\d{2}(?:\.\d{1,4})?)",
@@ -174,6 +163,11 @@ def _regex_scan(text: str) -> List[PHIEntity]:
                         )
                     )
 
+    for kind, cue in NAMES.items():
+        for m in re.finditer(cue + r"[ :\t]+(?!id\b|number\b|no\b|is\b)" + NAME, text, re.I, timeout=.15):
+            a, b = m.span(1)
+            if not any(e.start == a and e.end == b for e in entities):
+                entities.append(PHIEntity(kind, m[1], a, b, confidence=.82))
     return entities
 
 
@@ -194,9 +188,9 @@ def detect_phi(text, use_llm=True):
     # Treat additional literal appearances of identified names consistently.
     known = {(e.start, e.end) for e in hits}
     for e in hits.copy():
-        if e.entity_type not in ("patient_name", "doctor_name"):
+        if not e.entity_type.endswith("_name"):
             continue
-        for match in re.finditer(re.escape(e.value), text, re.I, timeout=0.15):
+        for match in re.finditer(r"(?<!\w)" + re.escape(e.value) + r"(?!\w)", text, re.I, timeout=0.15):
             if match.span() not in known:
                 hits.append(
                     PHIEntity(
@@ -210,7 +204,7 @@ def detect_phi(text, use_llm=True):
     if os.getenv("LOCAL_NER") == "spacy":
         for entity in local_model()(text).ents:
             category = {
-                "PERSON": "patient_name",
+                "PERSON": "person_name",
                 "GPE": "address",
                 "ORG": "organization",
             }.get(entity.label_)
@@ -236,10 +230,13 @@ def detect_phi(text, use_llm=True):
             "pan",
             "passport",
         }
+        label, domain = classify(e.entity_type, e.value)
+        if any(x["start"] == e.start and x["end"] == e.end and x["type"] == e.entity_type for x in items):
+            continue
         items.append(
             dict(
                 e.to_dict(),
-                entity_type=e.entity_type,
+                entity_type=e.entity_type, classification=label, domain=domain,
                 detector_source="spacy" if e.method == "spacy" else "local_rules",
                 sensitivity="high" if high else "restricted",
                 validation_status="pattern_only",

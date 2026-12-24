@@ -1,3 +1,4 @@
+from sentinel_ai import __version__
 # sentinel_ai/main.py
 # FastAPI application for Sentinel AI.
 # Exposes the Prime compliance gate as a REST API with endpoints for
@@ -38,7 +39,7 @@ from pathlib import Path
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("TRUSTED_ORIGINS", "").split(","),
+    allow_origins=[o.strip() for o in os.getenv("TRUSTED_ORIGINS","").split(",") if o.strip().startswith(("https://","http://localhost:", "http://127.0.0.1:"))],
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
 )
@@ -59,6 +60,7 @@ def rate_limited(request):
         "/auth/register",
         "/auth/google",
         "/reset",
+        "/invitations/accept",
         "/guest/query",
     }:
         return False
@@ -84,6 +86,8 @@ async def guard(request: Request, call_next):
                 return JSONResponse({}, 413)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
         return response
     except Exception:
@@ -105,10 +109,10 @@ def health():
     return dict(
         status="ok",
         agent="PRIME",
-        project="Sentinal AI",
+        project="Sentinel AI",
         google_client_id=os.getenv("GOOGLE_CLIENT_ID", ""),
         temporary_storage=not POSTGRES_URL and os.getenv("TEMPORARY_STORAGE") == "yes",
-        version="2.0",
+        version=__version__,
         guest_demo=True,
         mock_inference=MODE in ("demo", "testing", "development")
         or os.getenv("MOCK_INFERENCE") == "yes",
@@ -145,6 +149,7 @@ def member(c, cred, org, role):
 
 
 def issue_session(c, uid):
+    check_active(c, uid)
     token = secrets.token_urlsafe(40)
     c.execute("delete from sessions where expires<?", (time.time(),))
     c.execute(
@@ -229,6 +234,7 @@ def session(authorization: str = Header("")):
             (digest(authorization.removeprefix("Bearer ")), time.time()),
         ).fetchone()
         require(r, 401)
+        check_active(c, r["id"])
         return dict(r)
 
 
@@ -239,14 +245,59 @@ user = Depends(session)
 def workspace_status(u=user):
     import shutil
     return dict(database="PostgreSQL" if POSTGRES_URL else "SQLite",temporary=health()["temporary_storage"],
+        groq=bool(os.getenv("GROQ_API_KEY")), checked=time.time(),
         google=bool(os.getenv("GOOGLE_CLIENT_ID")),ocr=bool(shutil.which("tesseract")),
         mock=health()["mock_inference"],cascade=health()["cascadeflow"],models=Prime(hindsight_enabled=False).config.approved_models)
 
 
 
+@app.post("/workspace/check-local")
+def check_local(u=user):
+    """Probe the fixed loopback service without sending prompts or credentials."""
+    import httpx
+    require(u["role"] in ROLES[:2])
+    started = time.perf_counter()
+    try:
+        response = httpx.get("http://127.0.0.1:11434/api/tags", timeout=2, trust_env=False)
+        models = response.raise_for_status().json()["models"]
+        status = "available" if any(m["name"].split(":")[0]=="llama3.1" for m in models) else "connected"
+    except Exception:
+        status = "unavailable"
+    return dict(status=status, checked=time.time(), latency_ms=(time.perf_counter()-started)*1000)
+
+
+def stored_report():
+    try:
+        raw = json.loads((root / "sentinel_ai" / "results.json").read_text())
+        summary = {k:raw[k] for k in ("date","version") if isinstance(raw[k],str)}
+        import re
+        require(bool(re.fullmatch(r"synthetic-[0-9.]+",summary["version"])),503)
+        summary["date"] = time.strftime("%Y-%m-%d",time.strptime(summary["date"][:10],"%Y-%m-%d"))
+        keys = "tp fp tn fn precision recall f1 fpr fnr entity_recall mean_ms median_ms p95_ms policy_accuracy completeness context_preservation routing_accuracy mock_requests exposed blocked_sent local_sent".split()
+        def metrics(v):
+            return {k:v[k] for k in keys if type(v.get(k)) in (int,float)}
+        for split in ("dev","test"):
+            summary[split] = {}
+            for method in ("baseline","context_rules","hybrid"):
+                v = raw[split][method]
+                item = metrics(v)
+                require(all(k in item for k in ("tp","tn","fp","fn","precision","recall","f1")),503)
+                item["groups"] = {g:metrics(x) for g,x in v["groups"].items()
+                                  if g in "india health developer finance corporate multilingual mixed clean en hi te".split()}
+                summary[split][method] = item
+        return summary
+    except Exception:
+        raise HTTPException(503,"Evaluation unavailable") from None
+
+
+@app.get("/benchmarks")
+def public_metrics():
+    return stored_report()
+
+
 @app.get("/evaluation")
 def evaluation(u=user):
-    return FileResponse(root / "sentinel_ai" / "results.json")
+    return stored_report()
 
 
 @app.post("/recovery-code")
@@ -256,6 +307,7 @@ def recovery_code(u=user):
         c.execute(
             "insert into recovery values(?,?) on conflict(member) do update set code=excluded.code", (u["id"], digest(code))
         )
+        c.execute("insert into recovery_expiry values(?,?) on conflict(member) do update set expires=excluded.expires", (u["id"], time.time()+86400*30))
     return {"one_time_code": code}
 
 
@@ -272,12 +324,15 @@ def reset(r: Reset):
         ).fetchone()
         require(member, 401)
         uid = member["member"]
+        expiry = c.execute("select expires from recovery_expiry where member=?", (uid,)).fetchone()
+        require(not expiry or expiry["expires"] > time.time(), 401)
+        require(c.execute("delete from recovery where member=? and code=? returning member", (uid,digest(r.code))).fetchone(),401)
         c.execute(
             "update organization_members set password=? where id=?",
             (password(r.password, uid), uid),
         )
         c.execute("delete from sessions where member=?", (uid,))
-        c.execute("delete from recovery where member=?", (uid,))
+
         return {"reset": True}
 
 
@@ -310,7 +365,7 @@ def members(u=user):
         return [
             dict(r)
             for r in c.execute(
-                "select name,role from organization_members where org=?", (u["org"],)
+                "select id,name,role,coalesce(state,'active') as state from organization_members left join access_state on member=id where org=?", (u["org"],)
             )
         ]
 
@@ -334,15 +389,19 @@ def guest_query(q: GuestPrompt):
             "status": "withheld",
             "payload": None,
         }
+    start = time.perf_counter()
     result = Prime(hindsight_enabled=False).process(q.query, "guest", execute=False)
     result.pop("audit_id", None)
     if result["decision"] in ("REDACT", "ALLOW") and result["protected"]:
+        before = time.perf_counter()
         result.update(mock_inference(result["protected"]))
+        result["timings"]["mock"] = (time.perf_counter()-before)*1000
     elif result["decision"] == "LOCAL_ONLY":
         result.update(
             status="withheld",
             response="Local processing requires a configured workspace. No model was called.",
         )
+    result["latency_ms"] = (time.perf_counter()-start)*1000
     return result
 
 
@@ -386,7 +445,7 @@ def process_many(queries, u):
             execute=q.execute,
             role=u["role"],
             restore=q.restore,
-            rules=policy.get("rules", []),
+            rules=[rule for rule in policy.get("rules", []) if rule.get("enabled",True)],
             history=history if MODE == "production" else [],
         )
         event = {
@@ -402,6 +461,7 @@ def process_many(queries, u):
                 "reason",
                 "entity_count",
                 "redacted",
+            "model_used",
             )
         }
         event.update(client_id=u["id"], timestamp=time.time(), version=policy.get("id", 0))
@@ -434,7 +494,7 @@ class Chat(BaseModel):
 @app.post("/chat")
 def chat(q: Chat, u=user):
     r = process(
-        QueryRequest(query="Answer this Sentinal AI privacy gateway FAQ. " + q.message),
+        QueryRequest(query="Answer this Sentinel AI privacy gateway FAQ. " + q.message),
         u,
     )
     if r["decision"] in ("ALLOW", "REDACT") and r["status"] in ("mock", "disabled"):
@@ -443,6 +503,10 @@ def chat(q: Chat, u=user):
             (
                 answer
                 for term, answer in [
+                    ("incident", "Pending cases await review. Investigating records an active investigation. Approval never resends a prompt."),
+                    ("metric", "Overview counts request decisions. Current open incidents and reviews are shown separately."),
+                    ("integration", "Integrations reports configuration. Only a successful provider call demonstrates connectivity."),
+                    ("redact", "Redaction replaces detected values with placeholders. Review the result for omissions."),
                     (
                         "audit",
                         "Guest checks are temporary. Signed-in workspace requests have an audit record that authorized members can verify.",
@@ -495,17 +559,35 @@ def demo(u=user):
 
 @app.get("/audit/{view}")
 @app.get("/audit/client/{client_id}")
-def audit(view: str = "recent", client_id: str = "", limit: int = 100, u=user):
+def audit(view: str = "recent", client_id: str = "", limit: int = 100, since: float = 0, until: float = 1e12, offset: int = 0, u=user):
     require(u["role"] != "employee")
     with db() as c:
-        data = rows(c, u["org"], "audit_events")
-        if view == "verify":
-            return {"verified": verify(c, u["org"])}
+        if view in ("verify","integrity"):
+            valid = verify(c,u["org"])
+            if view == "verify":
+                return {"verified":valid}
+            count = c.execute("select count(*) as n from audit_events where org=?", (u["org"],)).fetchone()["n"]
+            return dict(verified=valid, records=count, checked=time.time())
+        if view != "stats" and not client_id:
+            recent = c.execute(
+                "select id,data from audit_events where org=? and stamp>=? and stamp<? order by id desc limit ? offset ?",
+                (u["org"],since,until,max(1,min(limit,1000)),max(0,offset)))
+            entries = [dict(json.loads(x["data"]),id=x["id"]) for x in recent]
+            return dict(entries=entries,count=len(entries))
+        data = [dict(json.loads(r["data"]),id=r["id"]) for r in c.execute(
+            "select id,data from audit_events where org=? and stamp>=? and stamp<? order by id desc",
+            (u["org"],since,until))]
         if view == "stats":
             from collections import Counter
-
+            data = [x for x in data if x["decision"] not in ("POLICY","MEMBERSHIP")]
+            pending = sum(x["resolution"]=="PENDING" and x["timestamp"]>time.time()-86400 for x in rows(c,u["org"],"review_requests"))
+            active = sum(x["resolution"]!="RESOLVED" for x in rows(c,u["org"],"incidents"))
+            day = lambda x: time.strftime("%Y-%m-%d",time.gmtime(x["timestamp"]))
             return dict(
-                total_events=len(data),
+                total_events=len(data), pending=pending, active=active,
+                daily=Counter(day(x) for x in data),
+                blocks=Counter(day(x) for x in data if x["decision"]=="BLOCK"),
+                destinations=Counter(x.get("status","unknown") for x in data),
                 recommendations=[
                     "Review repeated " + k + " findings"
                     for k, n in Counter(
@@ -519,7 +601,7 @@ def audit(view: str = "recent", client_id: str = "", limit: int = 100, u=user):
                 mean_ms=sum(x["latency_ms"] for x in data) / max(1, len(data)),
             )
         entries = [x for x in data if not client_id or x["client_id"] == client_id][
-            : max(1, min(limit, 1000))
+            max(0,offset): max(0,offset)+max(1, min(limit, 1000))
         ]
         return dict(entries=entries, count=len(entries))
 
@@ -533,6 +615,8 @@ def inspect_document(file: UploadFile=File(), u=user):
     require(u["role"]!="auditor")
     if file.size and file.size>MAX_BYTES:raise HTTPException(413,"Choose a file of 5 MB or less.")
     try:
+        if Path(file.filename or "").suffix.lower() not in {"",".pdf",".docx",".csv",".txt",".jpg",".jpeg",".png"}:
+            raise DocumentError("Unsupported file type.")
         pages=extract(file.file.read(MAX_BYTES+1))
         parts=[(i,part) for i,page in enumerate(pages,1) for part in sections(page)]
     except DocumentError as exc:
@@ -580,6 +664,10 @@ def update(action: Literal["draft", "publish", "simulate"], p: Policy, u=user):
             ["BLOCK", "REVIEW", "LOCAL_ONLY", "REDACT"].index(r["decision"]),
         ),
     )
+    seen = {}
+    for rule in rules:
+        key = (rule["entity"], rule["role"], rule["priority"])
+        require(seen.setdefault(key,rule["decision"]) == rule["decision"],422)
     if action == "simulate":
         return [
             Prime().process(
@@ -599,7 +687,7 @@ def update(action: Literal["draft", "publish", "simulate"], p: Policy, u=user):
             c,
             u["org"],
             "policy_versions",
-            dict(rules=rules, published=action == "publish", days=p.days),
+            dict(rules=rules+[r.model_dump() for r in p.rules if not r.enabled], published=action == "publish", days=p.days),
         )
         save(
             c,
@@ -660,7 +748,7 @@ def resolve(
                 and r.status in ("APPROVED", "REJECTED")
             )
         else:
-            require(r.status in ("RESOLVED", "INVESTIGATING"))
+            require(data["resolution"] != "RESOLVED" and r.status in ("RESOLVED", "INVESTIGATING"))
         data.update(resolution=r.status, assigned=u["id"])
         data.setdefault("timeline", []).append(
             dict(r.model_dump(), actor=u["id"], timestamp=time.time())
@@ -670,3 +758,102 @@ def resolve(
             (json.dumps(data), i, u["org"]),
         )
         return data
+
+def check_active(c, uid):
+    state = c.execute("select state from access_state where member=?", (uid,)).fetchone()
+    require(not state or state["state"] == "active", 401)
+
+
+def membership_event(c, u, action, reference):
+    save(c, u["org"], "audit_events", dict(
+        decision="MEMBERSHIP", categories=[], reason=action, reference=reference,
+        client_id=u["id"], timestamp=time.time(), latency_ms=0))
+
+
+class Invitation(BaseModel):
+    role: Literal["admin", "analyst", "employee", "auditor"]
+
+
+@app.post("/invitations")
+def invite(body: Invitation, u=user):
+    require(u["role"] == "owner")
+    code = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute("insert into invitations values(?,?,?,?,?)",
+                  (digest(code), u["org"], body.role, time.time()+86400, "pending"))
+        membership_event(c, u, "Invitation issued for " + body.role, digest(code)[:12])
+    return {"code": code}
+
+
+@app.get("/invitations")
+def list_invites(u=user):
+    require(u["role"] == "owner")
+    with db() as c:
+        return [dict(reference=r["code"][:12], role=r["role"], expires=r["expires"],
+                     state="expired" if r["state"]=="pending" and r["expires"]<time.time() else r["state"])
+                for r in c.execute("select * from invitations where org=? order by expires desc", (u["org"],))]
+
+
+class Acceptance(Credentials):
+    code: str = Field(min_length=32,max_length=100)
+
+
+@app.post("/invitations/accept")
+def accept_invite(body: Acceptance):
+    with db() as c:
+        row = c.execute("update invitations set state='accepted' where code=? and expires>? and state='pending' returning org,role",
+                        (digest(body.code), time.time())).fetchone()
+        require(row, 401)
+        uid = member(c, body, row["org"], row["role"])
+        membership_event(c, {"id":uid,"org":row["org"]}, "Invitation accepted", uid)
+        return issue_session(c,uid)
+
+
+@app.post("/invitations/revoke/{ref}")
+def revoke_invite(ref: str, u=user):
+    require(u["role"]=="owner" and len(ref)==12)
+    with db() as c:
+        require(c.execute("update invitations set state='revoked' where org=? and substr(code,1,12)=? and state='pending' returning role",
+                          (u["org"],ref)).fetchone(),404)
+        membership_event(c,u,"Invitation revoked",ref)
+    return {"revoked":True}
+
+
+class Access(Invitation):
+    state: Literal["active","suspended","revoked"]
+
+
+@app.post("/access/{uid}")
+def access(uid:str, body: Access, u=user):
+    require(u["role"]=="owner")
+    with db() as c:
+        require(c.execute("update organization_members set role=? where org=? and id=? and role!='owner' returning id",
+                          (body.role,u["org"],uid)).fetchone(),403)
+        require(c.execute("insert into access_state values(?,?) on conflict(member) do update set state=excluded.state where access_state.state!='revoked' returning member",
+                          (uid,body.state)).fetchone(),403)
+        c.execute("delete from sessions where member=?", (uid,))
+        membership_event(c,u,"Access changed to "+body.role+" / "+body.state,uid)
+    return {"updated":True}
+
+
+@app.post("/sessions/end")
+def end_sessions(u=user):
+    with db() as c:
+        c.execute("delete from sessions where member=?", (u["id"],))
+    return {"signed_out":True}
+
+
+class PasswordChange(BaseModel):
+    current: str = Field(max_length=128)
+    replacement: str = Field(min_length=12,max_length=128)
+
+
+@app.post("/password")
+def change_password(body:PasswordChange, u=user):
+    with db() as c:
+        uid = u["id"]
+        require(c.execute("update organization_members set password=? where id=? and password=? returning id",
+                          (password(body.replacement,uid),uid,password(body.current,uid))).fetchone(),403)
+        c.execute("delete from sessions where member=?", (uid,))
+        c.execute("delete from recovery where member=?", (uid,))
+    return {"signed_out":True}

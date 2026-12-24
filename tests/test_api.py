@@ -245,3 +245,82 @@ def test_workspace_and_document_limits():
     assert "demo@example.org" not in result.json()[-1]["protected"]
     for data, code in [(b"", 422), (b"a\0b", 422), (b"x"*5000001, 413)]:
         assert c.post("/inspect", files={"file": ("example.txt", data)}).status_code == code
+
+def test_invitation_and_suspension():
+    owner, other = account(), account()
+    body = dict(name=secrets.token_hex(6),password=secrets.token_hex(12))
+    def invite():
+        return owner.post("/invitations",json={"role":"employee"}).json()["code"]
+    code = invite()
+    ref = owner.get("/invitations").json()[0]["reference"]
+    assert owner.post("/invitations/revoke/"+ref).is_success
+    assert other.post("/invitations/accept",json=dict(body,code=code)).status_code==401
+    data = dict(body,code=invite())
+    client = TestClient(app)
+    token = client.post("/invitations/accept",json=data).json()["token"]
+    assert client.post("/invitations/accept",json=data).status_code==401
+    client.headers["Authorization"]="Bearer "+token
+    uid=client.get("/me").json()["id"]
+    access=dict(role="employee",state="suspended")
+    assert other.post("/access/"+uid,json=access).status_code==403
+    assert owner.post("/access/"+owner.get("/me").json()["id"],json=access).status_code==403
+    assert owner.post("/access/"+uid,json=access).is_success
+    assert client.get("/me").status_code==401
+    assert client.post("/auth/login",json=body).status_code==401
+    assert owner.get("/audit/verify").json()["verified"]
+    assert code not in owner.get("/audit/recent").text
+
+def test_report_sanitization_and_failure():
+    import json
+    from pathlib import Path
+    guest = TestClient(app)
+    data = json.loads(Path("sentinel_ai/results.json").read_text())
+    data["test"]["hybrid"]["private"] = "hidden"
+    with patch("pathlib.Path.read_text", return_value=json.dumps(data)):
+        report=guest.get("/benchmarks")
+        assert report.is_success and "hidden" not in report.text
+    with patch("pathlib.Path.read_text", side_effect=OSError("hidden")):
+        report=guest.get("/benchmarks")
+        assert report.status_code==503 and "hidden" not in report.text
+
+
+def test_missing_services():
+    c = account()
+    with patch("sentinel_ai.main.db", side_effect=RuntimeError("hidden")):
+        result = c.get("/me")
+        assert result.status_code==503 and "hidden" not in result.text
+    from io import BytesIO
+    from PIL import Image
+    out = BytesIO()
+    Image.new("RGB",(32,32)).save(out,"PNG")
+    with patch("subprocess.run",side_effect=FileNotFoundError()):
+        result = c.post("/inspect",files={"file":("scan.png",out.getvalue())})
+        assert result.status_code==422 and "recognition" in result.text
+
+
+def test_policy_conflict_and_disabled():
+    c = account()
+    rule = {"entity":"email","decision":"BLOCK"}
+    assert c.post("/policies/publish",json={"rules":[rule,dict(rule,decision="REVIEW")]}).status_code==422
+    assert c.post("/policies/publish",json={"rules":[dict(rule,enabled=False)]}).is_success
+    assert c.post("/query",json={"query":"demo@example.org"}).json()["decision"]=="REDACT"
+    assert c.get("/audit/integrity").json()["records"]==2
+    assert c.get("/audit/stats").json()["total_events"]==1
+    assert c.get("/audit/recent?offset=1").json()["count"]==1
+
+
+def test_expired_invitation():
+    c = account()
+    code=c.post("/invitations",json={"role":"analyst"}).json()["code"]
+    with patch("sentinel_ai.main.time.time",return_value=9999999999):
+        assert c.post("/invitations/accept",json=dict(name="Test Person",password=secrets.token_hex(16),code=code)).status_code==401
+
+def test_local_model_check():
+    c=account()
+    with patch("httpx.get",side_effect=TimeoutError):
+        assert c.post("/workspace/check-local").json()["status"]=="unavailable"
+    with patch("httpx.get") as get:
+        get.return_value.raise_for_status.return_value.json.return_value={"models":[{"name":"llama3.1:latest"}]}
+        assert c.post("/workspace/check-local").json()["status"]=="available"
+        assert get.call_args.args[0]=="http://127.0.0.1:11434/api/tags"
+        assert not get.call_args.kwargs["trust_env"]

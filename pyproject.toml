@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sentinel-ai"
-version = "2.0.0"
+dynamic = ["version"]
 description = "Compliance infrastructure for AI agents. Powered by Prime, the compliance gate agent."
 readme = "README.md"
 license = {text = "MIT"}
@@ -61,3 +61,6 @@ addopts = "-v --tb=short"
 
 [tool.setuptools.packages.find]
 include = ["sentinel_ai*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "sentinel_ai.__version__"}

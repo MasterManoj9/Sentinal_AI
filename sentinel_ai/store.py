@@ -85,6 +85,9 @@ def db():
         c.execute(
             "create table if not exists google_accounts(subject text primary key, member text unique references organization_members)"
         )
+        c.execute("CREATE TABLE IF NOT EXISTS invitations(code text PRIMARY KEY, org text NOT NULL REFERENCES organizations, role text NOT NULL, expires double precision NOT NULL, state text NOT NULL);")
+        c.execute("CREATE TABLE IF NOT EXISTS access_state(member text PRIMARY KEY REFERENCES organization_members, state text NOT NULL);")
+        c.execute("CREATE TABLE IF NOT EXISTS recovery_expiry(member text PRIMARY KEY REFERENCES organization_members, expires double precision NOT NULL);")
         yield c
         c.commit()
     finally:

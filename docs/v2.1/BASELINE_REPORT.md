@@ -1,0 +1,3 @@
+# 2.0 baseline
+Clean feature/sentinel-ai-v2-kainos at d96b4eee7ecd5f557d54cbb0e904695be5c5da40. Git preserves the original even after switching branches. FastAPI serves vanilla JS, a stateless guest gate and a bearer-authenticated workspace backed by SQLite or pooled PostgreSQL. Docker includes English OCR. Provider adapters are optional.
+67 pytest checks passed in 4.35 s. Chrome passed guest chat lock, registration, login, all twelve pages, synthetic upload, policy simulation and responsive navigation. Recovery, audit and guest decisions have API coverage. See baseline-home.png and baseline-workspace.png. No hosted writes.

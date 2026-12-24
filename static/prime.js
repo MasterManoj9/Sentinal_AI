@@ -4,9 +4,9 @@ function showChat(open){
  chat.classList.toggle('open',open)
  $('chatBtn').setAttribute('aria-expanded',String(open))
 }
-showChat(innerWidth>=1890)
+showChat(false)
 matchMedia('(min-width:1890px)').addEventListener('change',()=>showChat(false))
-document.addEventListener('keydown',e=>{if(e.key==='Escape')showChat(false)})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(chat.classList.contains('open')){showChat(false);$('chatBtn').focus()}if($('links').classList.contains('open')){$('toggleLinks').click();$('toggleLinks').focus()}}})
 $('chatBtn').onclick=()=>showChat(!chat.classList.contains('open'))
 $('closeChat').onclick=()=>showChat(false)
 function workspace(open){
@@ -30,14 +30,24 @@ function setupGoogle(){
    try{await authenticate('google',{credential})}
    catch(e){$('loginError').textContent=e.message}
   }})
-  $('google').replaceChildren()
+  $('google').hidden=false; $('google').replaceChildren()
   google.accounts.id.renderButton($('google'),{theme:'filled_black',size:'large',text:'signin_with',shape:'pill',width:Math.min(340,$('authForm').clientWidth)})
  }
- script.onerror=()=>{$('google').textContent='Google sign-in could not load.'}
+ script.onerror=()=>{googleStarted=false;$('google').hidden=true}
  document.head.append(script)
 }
 function formMode(signup){
  creating=signup
+ $('password').type=$('confirmPass').type='password'
+ $('showPass').textContent='Show password'
+ $('extraAuth').value=''
+ $('extraAuth').hidden=true
+ $('extraAuth').required=false
+ $('confirmPass').hidden=!signup
+ $('confirmPass').required=signup
+ $('confirmPass').value=''
+ $('strength').textContent=''
+ $('google').hidden=!googleStarted||!$('google').children.length
  $('formTitle').textContent=signup?'Sign up':'Sign in'
  $('submitAuth').textContent=signup?'Create account':'Sign in'
  $('switchAuth').textContent=signup?'Already registered? Sign in':'New here? Sign up'
@@ -49,7 +59,7 @@ function enter(i,signup=false){
  if(token)return openWorkspace(i)
  pending=i
  formMode(signup)
- $('intent').textContent=i===undefined?'Access your Sentinal AI workspace.':'Sign in to open '+pages[i]+'.'
+ $('intent').textContent=i===undefined?'Access your Sentinel AI workspace.':'Sign in to open '+pages[i]+'.'
  login.showModal()
  setupGoogle()
  $('username').focus()
@@ -63,11 +73,28 @@ $('access').onclick=()=>enter()
 $('join').onclick=()=>enter(undefined,true)
 $('switchAuth').onclick=()=>formMode(!creating)
 $('closeLogin').onclick=()=>login.close()
-login.onclose=()=>{$('password').value=''}
+login.onclose=()=>{for(const id of ['password','confirmPass','extraAuth'])$(id).value=''}
+$('showPass').onclick=()=>{
+ const visible=$('password').type==='text'
+ $('password').type=$('confirmPass').type=visible?'password':'text'
+ $('showPass').textContent=visible?'Show password':'Hide password'
+}
+$('password').oninput=()=>{$('strength').textContent=creating?($('password').value.length<12?'Use at least 12 characters.':'Length accepted. Use a unique passphrase.') : ''}
+for(const id of ['recover','invited'])$(id).onclick=()=>{
+ formMode(true)
+ creating=id
+ $('extraAuth').required=true;$('extraAuth').hidden=false
+ $('extraAuth').placeholder=id==='recover'?'Recovery code':'Invitation code'
+ $('formTitle').textContent=$('submitAuth').textContent=id==='recover'?'Reset password':'Join workspace'
+ $('intent').textContent=id==='recover'?'Use your saved recovery code and choose a new password.':'Enter your invitation code and choose your own name and password.'
+ $('extraAuth').focus()
+}
 async function authenticate(action,data){
- const result=await api('auth/'+action,data)
- token=result.token
- profile=await api('me')
+ if(action!=='resume'){
+  const result=await api(action==='invited'?'invitations/accept':'auth/'+action,data)
+  token=result.token
+ }
+ profile=await api('me');sessionStorage.setItem('sentinel.session',token)
  $('exit').hidden=false
  $('access').textContent='Workspace →'
  $('visitor').textContent='Signed in'
@@ -87,55 +114,33 @@ $('authForm').onsubmit=async e=>{
  $('loginError').textContent='Checking…'
  $('submitAuth').disabled=true
  try{
-  await authenticate(creating?'register':'login',{name:$('username').value.trim(),password:$('password').value})
+  const data={name:$('username').value.trim(),password:$('password').value}
+  if(creating&&data.password!==$('confirmPass').value)throw Error('Passwords must match.')
+  if(typeof creating==='string')data.code=$('extraAuth').value.trim()
+  if(creating==='recover'){
+   await api('reset',data);formMode(false);$('intent').textContent='Password changed. Sign in again.';return
+  }
+  await authenticate(creating==='invited'?'invited':creating?'register':'login',data)
  }catch(err){$('loginError').textContent=err.message}
  finally{$('submitAuth').disabled=false}
 }
-$('example').onchange=e=>{
- $('queryInput').value=samples[e.target.selectedIndex-1]||''
- $('resultArea').classList.remove('active')
- $('queryInput').focus()
+const guestTopics=[
+ ['redact|mask','Redaction replaces detected spans with numbered placeholders. Review the result for misses.'],
+ ['local','Detection runs on the application server. Local-only requests require server-side Ollama and never fall back to cloud models.'],
+ ['type|support','Rules cover names, contact details, credentials, health information, Indian identifiers and confidential text.'],
+ ['retain|guest|store','Guest prompts reach the server for checks. The application creates no guest workspace history.'],
+ ['mock|simulation','A simulated provider captures protected text inside the application. No external model receives the guest request.'],
+ ['evaluation|benchmark','Evaluation Lab compares detectors on held-out synthetic prompts. Open Benchmarks for the stored results.'],
+ ['demo|try','Choose an example in the Live Intercept Gate and select Analyze and protect. Use fictional data.'],
+ ['audit|incident|account|organization','Sign in to explore authorized workspace records. This public assistant cannot read them.']
+]
+function publicAnswer(message){
+ return guestTopics.find(([term])=>new RegExp(term,'i').test(message))?.[1]||'Sentinel AI checks prompts and applies privacy rules before AI processing. I can explain the demo, supported types and redaction.'
 }
-$('queryInput').oninput=()=>{$('resultArea').classList.remove('active');$('example').selectedIndex=0}
-$('submitBtn').onclick=async()=>{
- const query=$('queryInput').value.trim()
- if(!query){$('queryInput').focus();return}
-  $('submitBtn').disabled=true
-  $('btnText').textContent='Checking prompt…';$('highlights').replaceChildren()
-  $('resultArea').classList.remove('active')
-  try{
-   const r=await api(token?'query':'guest/query',{query})
-   const highlights=$('highlights')
-   highlights.replaceChildren()
-   if(r.spans.length){
-    el(highlights,'small',r.categories.join(' · ')+' / '+r.risk+' risk')
-    const chars=Array.from(query)
-    let pos=0
-    const excerpt=el(highlights,'p')
-    for(const [a,b] of r.spans){
-     if(b<=pos)continue
-     if(a>pos)excerpt.append(chars.slice(pos,a).join(''))
-     el(excerpt,'mark',chars.slice(Math.max(pos,a),b).join(''))
-     pos=b
-    }
-    excerpt.append(chars.slice(pos).join(''))
-   }
-   $('decisionBadge').className='badge '+r.decision
-   $('decisionBadge').textContent=r.decision
-   $('latencyMetric').textContent=r.latency_ms+' ms'
-   $('terminalOutput').textContent=[r.reason,r.protected&&'Protected text\n'+r.protected,r.payload&&'Captured mock request\n'+r.payload.prompt,r.status+' • '+r.response,r.audit_id?'Audit ID  '+r.audit_id:'Guest preview · No audit record created'].filter(Boolean).join('\n\n')
-  }catch(e){
-   $('decisionBadge').textContent='ERROR'
-   $('latencyMetric').textContent=''
-   $('terminalOutput').textContent=e.message
-  }finally{
-   $('resultArea').classList.add('active')
-   $('submitBtn').disabled=false
-   $('btnText').textContent='Execute Query'
-   $('resultArea').scrollIntoView({block:'nearest'})
-  }
-
-}
+icon($('chatBtn'),paths[1])
+const prompts=el($('chatMessages'),'div','','row')
+for(const q of ['How does redaction work?','What is mock inference?'])action(prompts,q,()=>{$('chatInput').value=q;$('sendMessage').click()})
+action(document.querySelector('.chat-header'),'Clear',()=>$('chatMessages').replaceChildren(prompts))
 $('sendMessage').onclick=async()=>{
  const message=$('chatInput').value.trim()
  if(!message||$('sendMessage').disabled)return
@@ -144,17 +149,24 @@ $('sendMessage').onclick=async()=>{
   $('sendMessage').disabled=true
   el(log,'div',message,'message user')
   const answer=el(log,'div','Checking…','message bot')
-  try{answer.textContent=token?(await api('chat',{message})).response:'Please sign in to use PRIME.'}
-  catch(e){answer.textContent=e.message}
+  try{answer.textContent=token?(await api('chat',{message})).response:publicAnswer(message)
+   el(answer,'time',' · '+new Date().toLocaleTimeString())
+  }
+  catch(e){answer.textContent=e.message;action(answer,'Retry',()=>{$('chatInput').value=message;$('sendMessage').click()})}
   finally{$('sendMessage').disabled=false;log.scrollTop=log.scrollHeight}
 
 }
 $('chatInput').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('sendMessage').click()}
 $('queryInput').onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))$('submitBtn').click()}
 api('health').then(x=>{
+ $('release').textContent=x.project+' '+x.version
  health=x
+ if(!token&&!login.open&&sessionStorage.getItem('sentinel.session')){
+  token=sessionStorage.getItem('sentinel.session')
+  authenticate('resume').catch(()=>{token='';sessionStorage.removeItem('sentinel.session')})
+ }
  $('liveStatus').textContent=x.status==='ok'?'SYSTEM ONLINE':'UNAVAILABLE'
- $('gateMode').textContent='Local detection • Mock inference'
+ $('gateMode').textContent='Server detection · Simulated provider'
  $('storageNotice').hidden=!x.temporary_storage
  $('join').hidden=!x.signup||!x.workspace_ready
  $('switchAuth').hidden=!x.signup

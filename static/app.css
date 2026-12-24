@@ -71,3 +71,20 @@ meter{width:100%;accent-color:#7799ff}
  .row button{flex:1}
  .metrics strong{font-size:23px}
 }
+body{background:var(--base);color:var(--text);--edge:var(--border);--muted:var(--secondary)}
+aside{background:#0b1220}
+.card{background:var(--panel)}
+aside img{vertical-align:middle}
+#view>*,.row>*{min-width:0}
+#view .row select,#view .row input{width:auto;flex:1 1 140px}
+#view button{margin:4px 3px 4px 0}
+#view label:not(.drop){display:block}
+#view a{color:#9fc5ff}
+#view .record summary{overflow-wrap:anywhere}
+#view progress{width:100%}
+#view .comparison{margin-top:14px}
+#view .comparison div{overflow-wrap:anywhere}
+#view h3{margin-top:10px}
+#view .line time{margin-left:0}
+#view .row{gap:8px}
+@media(max-width:520px){.record summary{gap:6px}.record summary time{margin:0}}

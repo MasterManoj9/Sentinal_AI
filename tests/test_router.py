@@ -68,7 +68,7 @@ class TestRouter:
             "model_tier": "compliant",
             "reason": "Diagnosis detected, eligible for redaction.",
             "redactions": [
-                {"type": "diagnosis", "value": "Type 2 Diabetes", "start": 25, "end": 40},
+                {"type": "diagnosis", "value": "Type 2 Diabetes", "start": 26, "end": 41},
             ],
         }
         query = "The patient has been with Type 2 Diabetes for 5 years."

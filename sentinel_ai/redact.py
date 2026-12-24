@@ -6,8 +6,7 @@ def redact_text(text, entities, placeholder_template="[REDACTED-{TYPE}]", mappin
             raise ValueError()
         v = e.get("value")
         if v and v not in text[a:b]:
-            a = text.index(v)
-            b = a + len(v)
+            raise ValueError("Invalid entity offsets")
         spans.append((a, b, e["type"]))
     merged = []
     for a, b, k in sorted(spans):
@@ -15,11 +14,25 @@ def redact_text(text, entities, placeholder_template="[REDACTED-{TYPE}]", mappin
             merged[-1][1] = max(b, merged[-1][1])
         else:
             merged.append([a, b, k])
-    for a, b, k in reversed(merged):
-        token = placeholder_template.replace("{TYPE}", k.upper())
-        if mapping is not None and k == "patient_name":
-            token = mapping.setdefault(text[a:b], f"[PERSON_{len(mapping) + 1:02}]")
-        text = text[:a] + token + text[b:]
+    import unicodedata
+    from collections import Counter
+    counts, tokens, chunks = Counter(), {}, []
+    cursor = 0
+    for a, b, k in merged:
+        label = "PERSON" if k.endswith("_name") else {
+            "employee":"EMPLOYEE_ID", "student":"STUDENT_ID"
+        }.get(k, k.upper())
+        key = (label, unicodedata.normalize("NFC", text[a:b]).casefold())
+        if key not in tokens:
+            counts[label] += 1
+            tokens[key] = (f"[{label}_{counts[label]:02}]" if mapping is not None
+                           else placeholder_template.replace("{TYPE}", label))
+        token = tokens[key]
+        if mapping is not None:
+            mapping.setdefault(text[a:b], token)
+        chunks.extend((text[cursor:a], token))
+        cursor = b
+    text = "".join(chunks) + text[cursor:]
     return text
 
 
